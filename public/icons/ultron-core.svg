@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22040a" />
+      <stop offset="70%" stop-color="#08080e" />
+      <stop offset="100%" stop-color="#030306" />
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="25%" stop-color="#ff5e72" />
+      <stop offset="65%" stop-color="#ff3046" />
+      <stop offset="100%" stop-color="#ff3046" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#00e5ff" stroke-opacity="0.35" stroke-width="4" stroke-dasharray="18 10" />
+  <circle cx="256" cy="256" r="146" fill="none" stroke="#ff3046" stroke-opacity="0.85" stroke-width="6" />
+  <circle cx="256" cy="256" r="110" fill="none" stroke="#ff3046" stroke-opacity="0.45" stroke-width="2" stroke-dasharray="6 8" />
+  <circle cx="256" cy="256" r="96" fill="url(#core)" />
+  <polygon points="256,192 312,256 256,320 200,256" fill="none" stroke="#00e5ff" stroke-width="4" stroke-opacity="0.9" />
+  <circle cx="256" cy="256" r="24" fill="#fff5f6" />
+</svg>

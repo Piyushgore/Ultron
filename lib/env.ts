@@ -1,0 +1,131 @@
+export function getRequiredEnv(name: string): string | null {
+  const value = process.env[name];
+  if (!value || value.trim().length === 0) {
+    return null;
+  }
+  return value.trim();
+}
+
+export function getGeminiApiKey(): string | null {
+  return getRequiredEnv("GEMINI_API_KEY");
+}
+
+export function getElevenLabsConfig(): {
+  apiKey: string | null;
+  voiceId: string | null;
+} {
+  return {
+    apiKey: getRequiredEnv("ELEVENLABS_API_KEY"),
+    voiceId: getRequiredEnv("ELEVENLABS_VOICE_ID"),
+  };
+}
+
+export function getGoogleOAuthConfig(): {
+  clientId: string | null;
+  clientSecret: string | null;
+} {
+  return {
+    clientId: getRequiredEnv("GOOGLE_CLIENT_ID"),
+    clientSecret: getRequiredEnv("GOOGLE_CLIENT_SECRET"),
+  };
+}
+
+let ephemeralFallbackSecret: string | null = null;
+
+export function getSessionSecret(): string {
+  const configured =
+    getRequiredEnv("APP_SESSION_SECRET") || getRequiredEnv("ULTRON_VAULT_KEY");
+  if (configured) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "APP_SESSION_SECRET or ULTRON_VAULT_KEY must be set in production."
+    );
+  }
+  if (!ephemeralFallbackSecret) {
+    const seed =
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_CLIENT_SECRET ||
+      "ultron-dev-ephemeral-secret";
+    ephemeralFallbackSecret = seed;
+  }
+  return ephemeralFallbackSecret;
+}
+
+export function getVaultSecret(): string {
+  return getRequiredEnv("ULTRON_VAULT_KEY") || getSessionSecret();
+}
+
+export function getAccessPasscodeConfig(): {
+  passcode: string | null;
+  passcodeHash: string | null;
+  configured: boolean;
+} {
+  const passcode = getRequiredEnv("ULTRON_ACCESS_PASSCODE");
+  const passcodeHash = getRequiredEnv("ULTRON_PASSCODE_HASH");
+  return {
+    passcode,
+    passcodeHash,
+    configured: Boolean(passcode || passcodeHash),
+  };
+}
+
+export function getRemoteVaultConfig(): {
+  url: string | null;
+  token: string | null;
+  configured: boolean;
+} {
+  const url =
+    getRequiredEnv("UPSTASH_REDIS_REST_URL") ||
+    getRequiredEnv("KV_REST_API_URL");
+  const token =
+    getRequiredEnv("UPSTASH_REDIS_REST_TOKEN") ||
+    getRequiredEnv("KV_REST_API_TOKEN");
+  return {
+    url: url ? url.replace(/\/+$/, "") : null,
+    token,
+    configured: Boolean(url && token),
+  };
+}
+
+export function getCommsEnvConfig() {
+  return {
+    telegramBotToken: getRequiredEnv("TELEGRAM_BOT_TOKEN"),
+    telegramWebhookSecret: getRequiredEnv("TELEGRAM_WEBHOOK_SECRET"),
+    telegramAllowedChatId: getRequiredEnv("TELEGRAM_ALLOWED_CHAT_ID"),
+    whatsappToken: getRequiredEnv("WHATSAPP_ACCESS_TOKEN"),
+    whatsappPhoneNumberId: getRequiredEnv("WHATSAPP_PHONE_NUMBER_ID"),
+    metaPageToken: getRequiredEnv("META_PAGE_ACCESS_TOKEN"),
+    metaAppSecret: getRequiredEnv("META_APP_SECRET"),
+    metaVerifyToken: getRequiredEnv("META_WEBHOOK_VERIFY_TOKEN"),
+    instagramAccountId: getRequiredEnv("INSTAGRAM_ACCOUNT_ID"),
+    twilioAccountSid: getRequiredEnv("TWILIO_ACCOUNT_SID"),
+    twilioAuthToken: getRequiredEnv("TWILIO_AUTH_TOKEN"),
+    twilioPhoneNumber: getRequiredEnv("TWILIO_PHONE_NUMBER"),
+  };
+}
+
+export function getBaseUrl(request?: Request): string {
+  const explicit = getRequiredEnv("NEXT_PUBLIC_APP_URL");
+  if (explicit) {
+    return explicit.replace(/\/+$/, "");
+  }
+  if (request) {
+    const host =
+      request.headers.get("x-forwarded-host") || request.headers.get("host");
+    const proto =
+      request.headers.get("x-forwarded-proto") ||
+      (host?.includes("localhost") || host?.includes("127.0.0.1")
+        ? "http"
+        : "https");
+    if (host) {
+      return `${proto}://${host}`;
+    }
+  }
+  const vercelUrl = getRequiredEnv("VERCEL_URL");
+  if (vercelUrl) {
+    return `https://${vercelUrl}`;
+  }
+  return "http://localhost:3000";
+}
