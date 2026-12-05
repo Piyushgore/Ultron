@@ -3,6 +3,58 @@ import { getCommsEnvConfig } from "@/lib/env";
 import { verifyTelegramSecret } from "@/lib/server/comms-providers";
 import { upsertCommsItems } from "@/lib/server/comms-vault";
 
+async function generateReply(prompt: string): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return "Gemini API key is not configured.";
+
+  const model = process.env.GEMINI_FAST_MODEL || "gemini-3.1-flash-lite";
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        system_instruction: {
+          parts: [
+            {
+              text: "You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.",
+            },
+          ],
+        },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`Gemini error: ${res.status} ${await res.text()}`);
+  }
+
+  const data = await res.json();
+  return (
+    data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+    "I received your message, but couldn't generate a reply."
+  );
+}
+
+async function sendTelegramMessage(chatId: string, text: string) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is missing");
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text: text.slice(0, 4096),
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Telegram sendMessage error: ${res.status} ${await res.text()}`);
+  }
+}
+
 export async function POST(request: Request) {
   const secretHeader = request.headers.get("x-telegram-bot-api-secret-token");
   if (!verifyTelegramSecret(secretHeader)) {
@@ -21,9 +73,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true });
   }
 
-  const senderName = [msg.from?.first_name, msg.from?.last_name]
-    .filter(Boolean)
-    .join(" ") || msg.from?.username || chatId;
+  const senderName =
+    [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(" ") ||
+    msg.from?.username ||
+    chatId;
 
   await upsertCommsItems([
     {
@@ -40,6 +93,27 @@ export async function POST(request: Request) {
       status: "unread",
     },
   ]);
+
+  try {
+    const reply = await generateReply(String(msg.text));
+    await sendTelegramMessage(chatId, reply);
+
+    await upsertCommsItems([
+      {
+        id: `tg-reply-${msg.message_id}-${chatId}`,
+        externalId: `reply-${msg.message_id}`,
+        threadId: chatId,
+        channel: "telegram",
+        direction: "outbound",
+        from: "Ultron",
+        body: reply,
+        timestamp: new Date().toISOString(),
+        status: "read",
+      },
+    ]);
+  } catch (err) {
+    console.error("Telegram auto-reply failed:", err);
+  }
 
   return NextResponse.json({ ok: true });
 }
