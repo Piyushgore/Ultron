@@ -108,7 +108,7 @@ export async function POST(request: Request) {
         from: "Ultron",
         body: reply,
         timestamp: new Date().toISOString(),
-        status: "read",
+        status: "unread",
       },
     ]);
   } catch (err) {
