@@ -2,19 +2,23 @@ import { NextResponse } from "next/server";
 import { getCommsEnvConfig } from "@/lib/env";
 import { verifyTelegramSecret } from "@/lib/server/comms-providers";
 import { upsertCommsItems } from "@/lib/server/comms-vault";
-import { readEncryptedVaultKey } from "@/lib/server/vault-store";
-import type { MemoryItem } from "@/lib/types";
+import {
+  DEFAULT_SEED_MEMORIES,
+  readMemoriesFromFile,
+} from "@/lib/server/memory-file";
 
 async function loadMemoryContext(): Promise<string> {
   try {
-    const items = await readEncryptedVaultKey<MemoryItem[]>("memories");
-    if (!Array.isArray(items) || items.length === 0) return "";
+    const stored = await readMemoriesFromFile();
+    const items = stored && stored.length > 0 ? stored : DEFAULT_SEED_MEMORIES;
+    console.log("Telegram loaded memories:", items.length, stored ? "from vault" : "from seed");
 
     return items
       .filter((item) => item?.content?.trim())
       .map((item) => `- [${item.category || "general"}] ${item.content.trim()}`)
       .join("\n");
-  } catch {
+  } catch (err) {
+    console.error("Telegram memory load failed:", err);
     return "";
   }
 }
