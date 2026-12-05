@@ -2,12 +2,32 @@ import { NextResponse } from "next/server";
 import { getCommsEnvConfig } from "@/lib/env";
 import { verifyTelegramSecret } from "@/lib/server/comms-providers";
 import { upsertCommsItems } from "@/lib/server/comms-vault";
+import { readEncryptedVaultKey } from "@/lib/server/vault-store";
+import type { MemoryItem } from "@/lib/types";
 
-async function generateReply(prompt: string): Promise<string> {
+async function loadMemoryContext(): Promise<string> {
+  try {
+    const items = await readEncryptedVaultKey<MemoryItem[]>("memories");
+    if (!Array.isArray(items) || items.length === 0) return "";
+
+    return items
+      .filter((item) => item?.content?.trim())
+      .map((item) => `- [${item.category || "general"}] ${item.content.trim()}`)
+      .join("\n");
+  } catch {
+    return "";
+  }
+}
+
+async function generateReply(prompt: string, memoryContext: string): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return "Gemini API key is not configured.";
 
   const model = process.env.GEMINI_FAST_MODEL || "gemini-3.1-flash-lite";
+  const systemText = memoryContext
+    ? `You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.\n\nKnown memories about Boss (Piyush):\n${memoryContext}`
+    : "You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.";
+
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
     {
@@ -15,11 +35,7 @@ async function generateReply(prompt: string): Promise<string> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         system_instruction: {
-          parts: [
-            {
-              text: "You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.",
-            },
-          ],
+          parts: [{ text: systemText }],
         },
         contents: [{ role: "user", parts: [{ text: prompt }] }],
       }),
@@ -95,7 +111,8 @@ export async function POST(request: Request) {
   ]);
 
   try {
-    const reply = await generateReply(String(msg.text));
+    const memoryContext = await loadMemoryContext();
+    const reply = await generateReply(String(msg.text), memoryContext);
     await sendTelegramMessage(chatId, reply);
 
     await upsertCommsItems([
