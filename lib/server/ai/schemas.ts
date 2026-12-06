@@ -26,6 +26,35 @@ const COMMS_CHANNEL_ENUM = [
   "instagram",
 ];
 
+const COMPUTER_ACTION_ENUM = [
+  "browser.navigate",
+  "browser.click",
+  "browser.type",
+  "browser.scroll",
+  "browser.press",
+  "browser.wait",
+  "browser.extract_summary",
+  "browser.screenshot",
+  "desktop.launch_app",
+  "desktop.focus_window",
+  "desktop.list_windows",
+  "desktop.get_active_window",
+  "desktop.click",
+  "desktop.double_click",
+  "desktop.type_text",
+  "desktop.hotkey",
+  "desktop.scroll",
+  "desktop.screenshot",
+];
+
+const COMPUTER_POSTCONDITION_ENUM = [
+  "urlMatches",
+  "selectorVisible",
+  "textContains",
+  "activeWindowMatches",
+  "screenChanged",
+];
+
 export const GEMINI_CHAT_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -84,6 +113,47 @@ export const GEMINI_CHAT_SCHEMA: Schema = {
       },
       required: ["toName", "toPhone", "objective", "language"],
     },
+    computerProposal: {
+      type: Type.OBJECT,
+      nullable: true,
+      properties: {
+        target: { type: Type.STRING, enum: ["browser", "desktop"] },
+        riskTier: { type: Type.STRING, enum: ["low", "medium", "high"] },
+        sensitivity: {
+          type: Type.STRING,
+          enum: ["public", "authenticated", "restricted"],
+        },
+        summary: { type: Type.STRING },
+        steps: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER },
+              kind: { type: Type.STRING, enum: COMPUTER_ACTION_ENUM },
+              targetUrl: { type: Type.STRING },
+              windowTitle: { type: Type.STRING },
+              selector: { type: Type.STRING },
+              text: { type: Type.STRING },
+              keyCombo: { type: Type.STRING },
+              appId: { type: Type.STRING },
+              x: { type: Type.NUMBER },
+              y: { type: Type.NUMBER },
+              postcondition: {
+                type: Type.OBJECT,
+                properties: {
+                  type: { type: Type.STRING, enum: COMPUTER_POSTCONDITION_ENUM },
+                  value: { type: Type.STRING },
+                },
+                required: ["type", "value"],
+              },
+            },
+            required: ["index", "kind"],
+          },
+        },
+      },
+      required: ["target", "riskTier", "sensitivity", "summary", "steps"],
+    },
   },
   required: ["reply", "spokenReply", "memoriesToSave"],
 };
@@ -100,6 +170,7 @@ export const GROQ_CHAT_SCHEMA: GroqJsonSchemaSpec = {
       "calendarProposal",
       "commsProposal",
       "callProposal",
+      "computerProposal",
     ],
     properties: {
       reply: { type: "string" },
@@ -175,6 +246,74 @@ export const GROQ_CHAT_SCHEMA: GroqJsonSchemaSpec = {
               toPhone: { type: "string" },
               objective: { type: "string" },
               language: { type: "string" },
+            },
+          },
+          { type: "null" },
+        ],
+      },
+      computerProposal: {
+        anyOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["target", "riskTier", "sensitivity", "summary", "steps"],
+            properties: {
+              target: { type: "string", enum: ["browser", "desktop"] },
+              riskTier: { type: "string", enum: ["low", "medium", "high"] },
+              sensitivity: {
+                type: "string",
+                enum: ["public", "authenticated", "restricted"],
+              },
+              summary: { type: "string" },
+              steps: {
+                type: "array",
+                items: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: [
+                    "index",
+                    "kind",
+                    "targetUrl",
+                    "windowTitle",
+                    "selector",
+                    "text",
+                    "keyCombo",
+                    "appId",
+                    "x",
+                    "y",
+                    "postcondition",
+                  ],
+                  properties: {
+                    index: { type: "integer" },
+                    kind: { type: "string", enum: COMPUTER_ACTION_ENUM },
+                    targetUrl: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    windowTitle: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    selector: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    text: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    keyCombo: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    appId: { anyOf: [{ type: "string" }, { type: "null" }] },
+                    x: { anyOf: [{ type: "number" }, { type: "null" }] },
+                    y: { anyOf: [{ type: "number" }, { type: "null" }] },
+                    postcondition: {
+                      anyOf: [
+                        {
+                          type: "object",
+                          additionalProperties: false,
+                          required: ["type", "value"],
+                          properties: {
+                            type: {
+                              type: "string",
+                              enum: COMPUTER_POSTCONDITION_ENUM,
+                            },
+                            value: { type: "string" },
+                          },
+                        },
+                        { type: "null" },
+                      ],
+                    },
+                  },
+                },
+              },
             },
           },
           { type: "null" },

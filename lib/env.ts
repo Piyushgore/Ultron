@@ -128,6 +128,64 @@ export function getRemoteVaultConfig(): {
   };
 }
 
+export function getAgentConfig(): {
+  agentToken: string | null;
+  agentTokenPrevious: string | null;
+  approvalSecret: string | null;
+  allowedApps: string[];
+  readOnlyAuthOrigins: string[];
+} {
+  const rawApps = getRequiredEnv("AGENT_ALLOWED_APPS");
+  const allowedApps = rawApps
+    ? rawApps
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    : ["code", "libreoffice", "nautilus"];
+
+  const rawOrigins = getRequiredEnv("AGENT_READONLY_ORIGINS");
+  const readOnlyAuthOrigins = rawOrigins
+    ? rawOrigins
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    agentToken: getRequiredEnv("ULTRON_AGENT_TOKEN"),
+    agentTokenPrevious: getRequiredEnv("ULTRON_AGENT_TOKEN_PREVIOUS"),
+    approvalSecret: getRequiredEnv("ULTRON_AGENT_APPROVAL_SECRET"),
+    allowedApps,
+    readOnlyAuthOrigins,
+  };
+}
+
+export function getComputerBudgetConfig(): {
+  monthlyLimit: number;
+  existingTrafficBuffer: number;
+  warningRatio: number;
+  failSafeRatio: number;
+} {
+  const rawLimit = Number(
+    getRequiredEnv("UPSTASH_MONTHLY_COMMAND_LIMIT") || "500000"
+  );
+  const monthlyLimit =
+    Number.isFinite(rawLimit) && rawLimit > 1000 ? Math.floor(rawLimit) : 500000;
+
+  const rawBuffer = Number(
+    getRequiredEnv("UPSTASH_EXISTING_TRAFFIC_BUFFER") || "100000"
+  );
+  const existingTrafficBuffer =
+    Number.isFinite(rawBuffer) && rawBuffer >= 0 ? Math.floor(rawBuffer) : 100000;
+
+  return {
+    monthlyLimit,
+    existingTrafficBuffer,
+    warningRatio: 0.75,
+    failSafeRatio: 0.9,
+  };
+}
+
 export function getCommsEnvConfig() {
   return {
     telegramBotToken: getRequiredEnv("TELEGRAM_BOT_TOKEN"),

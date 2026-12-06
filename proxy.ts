@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getAccessPasscodeConfig } from "@/lib/env";
 import { ULTRON_AUTH_COOKIE, verifySignedAuthToken } from "@/lib/server/auth";
+import { verifyAgentProxyHeaders } from "@/lib/server/computer/agent-auth";
 
 const PUBLIC_API_PREFIXES = [
   "/api/health",
@@ -15,6 +16,17 @@ export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (!pathname.startsWith("/api/")) {
+    return NextResponse.next();
+  }
+
+  if (pathname.startsWith("/api/agent/")) {
+    const check = verifyAgentProxyHeaders(request);
+    if (!check.ok) {
+      return NextResponse.json(
+        { error: "Agent authentication failed.", code: check.code },
+        { status: check.status }
+      );
+    }
     return NextResponse.next();
   }
 

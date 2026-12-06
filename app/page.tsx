@@ -19,6 +19,11 @@ import { PwaRegistrar } from "@/components/PwaRegistrar";
 import { type CoreState, UltronCore } from "@/components/UltronCore";
 import { UltronNav } from "@/components/UltronNav";
 import {
+  type ComputerProposalUiState,
+  isComputerProposalExpired,
+  submitComputerProposalApproval,
+} from "@/lib/client/computer-proposal-client";
+import {
   mergeMemories,
   persistMemories,
   readClientMemories,
@@ -31,6 +36,7 @@ import type {
   CallProposal,
   ChatMessage,
   CommsReplyProposal,
+  ComputerProposal,
   GoogleStatus,
   MeetingSummaryResult,
   MemoryItem,
@@ -59,6 +65,9 @@ export default function HomePage() {
   const [briefOpen, setBriefOpen] = useState(false);
   const [googleStatus, setGoogleStatus] = useState<GoogleStatus | null>(null);
   const [apiBanner, setApiBanner] = useState<string | null>(null);
+  const [computerUiByMsgId, setComputerUiByMsgId] = useState<
+    Record<string, ComputerProposalUiState>
+  >({});
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const memoriesRef = useRef<MemoryItem[]>(memories);
@@ -66,6 +75,7 @@ export default function HomePage() {
   const mutedRef = useRef<boolean>(muted);
   const isThinkingRef = useRef<boolean>(isThinking);
   const chatHydratedRef = useRef<boolean>(false);
+  const inFlightComputerRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     memoriesRef.current = memories;
@@ -183,6 +193,48 @@ export default function HomePage() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isThinking]);
 
+  useEffect(() => {
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const now = Date.now();
+    for (const msg of messages) {
+      const prop = msg.computerProposal;
+      if (
+        prop &&
+        prop.status === "pending_approval" &&
+        typeof prop.proposalExpiresAt === "number"
+      ) {
+        const remaining = prop.proposalExpiresAt - now;
+        if (remaining <= 0) {
+          const id = msg.id;
+          timers.push(
+            setTimeout(() => {
+              setComputerUiByMsgId((prev) =>
+                prev[id]?.expired
+                  ? prev
+                  : { ...prev, [id]: { ...prev[id], expired: true } }
+              );
+            }, 0)
+          );
+        } else {
+          const id = msg.id;
+          timers.push(
+            setTimeout(() => {
+              setComputerUiByMsgId((prev) => ({
+                ...prev,
+                [id]: { ...prev[id], expired: true },
+              }));
+            }, remaining + 50)
+          );
+        }
+      }
+    }
+    return () => {
+      for (const t of timers) {
+        clearTimeout(t);
+      }
+    };
+  }, [messages]);
+
   const sendMessage = useCallback(
     async (rawText: string) => {
       const trimmed = rawText.trim();
@@ -263,6 +315,8 @@ export default function HomePage() {
           commsProposal:
             (data.commsProposal as CommsReplyProposal | null) || null,
           callProposal: (data.callProposal as CallProposal | null) || null,
+          computerProposal:
+            (data.computerProposal as ComputerProposal | null) || null,
         };
 
         setMessages((prev) => [...prev, assistantMsg]);
@@ -541,6 +595,124 @@ export default function HomePage() {
     );
   };
 
+  const handleToggleComputerHighRisk = (
+    messageId: string,
+    checked: boolean
+  ) => {
+    setComputerUiByMsgId((prev) => ({
+      ...prev,
+      [messageId]: { ...prev[messageId], highRiskAck: checked, error: null },
+    }));
+  };
+
+  const handleApproveComputer = async (
+    messageId: string,
+    proposal: ComputerProposal
+  ) => {
+    const existingUi = computerUiByMsgId[messageId];
+    if (existingUi?.submitting || inFlightComputerRef.current.has(messageId)) {
+      return;
+    }
+
+    if (isComputerProposalExpired(proposal)) {
+      setComputerUiByMsgId((prev) => ({
+        ...prev,
+        [messageId]: {
+          ...prev[messageId],
+          expired: true,
+          error: "This proposal has expired. Ask ULTRON for a fresh one.",
+        },
+      }));
+      return;
+    }
+
+    setComputerUiByMsgId((prev) => ({
+      ...prev,
+      [messageId]: { ...prev[messageId], submitting: true, error: null },
+    }));
+
+    const outcome = await submitComputerProposalApproval({
+      messageId,
+      proposal,
+      uiState: existingUi,
+      inFlightIds: inFlightComputerRef.current,
+    });
+
+    if (!outcome.ok) {
+      if (outcome.duplicateBlocked) {
+        return;
+      }
+      setComputerUiByMsgId((prev) => ({
+        ...prev,
+        [messageId]: {
+          ...prev[messageId],
+          submitting: false,
+          expired: Boolean(outcome.markExpired || prev[messageId]?.expired),
+          error: outcome.error,
+        },
+      }));
+      if (outcome.clearToken) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId && m.computerProposal
+              ? {
+                  ...m,
+                  computerProposal: {
+                    ...m.computerProposal,
+                    proposalToken: undefined,
+                  },
+                }
+              : m
+          )
+        );
+      }
+      return;
+    }
+
+    setComputerUiByMsgId((prev) => ({
+      ...prev,
+      [messageId]: { ...prev[messageId], submitting: false, error: null },
+    }));
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId && m.computerProposal
+          ? {
+              ...m,
+              computerProposal: {
+                ...m.computerProposal,
+                status: "queued",
+                taskId: outcome.taskId,
+              },
+            }
+          : m
+      )
+    );
+  };
+
+  const handleRejectComputer = (messageId: string) => {
+    if (inFlightComputerRef.current.has(messageId)) {
+      return;
+    }
+    setComputerUiByMsgId((prev) => ({
+      ...prev,
+      [messageId]: { ...prev[messageId], rejected: true, error: null },
+    }));
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId && m.computerProposal
+          ? {
+              ...m,
+              computerProposal: {
+                ...m.computerProposal,
+                status: "cancelled",
+                proposalToken: undefined,
+              },
+            }
+          : m
+      )
+    );
+  };
+
   const handleMeetingSaved = (
     newMemories: MemoryItem[],
     summary: MeetingSummaryResult
@@ -740,12 +912,16 @@ export default function HomePage() {
               <MessageRenderer
                 key={msg.id}
                 message={msg}
+                computerUiState={computerUiByMsgId[msg.id]}
                 onApproveCalendar={handleApproveCalendar}
                 onDismissCalendar={handleDismissCalendar}
                 onApproveComms={handleApproveComms}
                 onDismissComms={handleDismissComms}
                 onApproveCall={handleApproveCall}
                 onDismissCall={handleDismissCall}
+                onToggleComputerHighRisk={handleToggleComputerHighRisk}
+                onApproveComputer={handleApproveComputer}
+                onRejectComputer={handleRejectComputer}
               />
             ))}
             {isThinking && (

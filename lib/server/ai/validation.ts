@@ -1,8 +1,19 @@
+import {
+  classifyProposalRisk,
+  maxRiskTier,
+  validateProposalPolicy,
+} from "@/lib/server/computer/policy";
+import type {
+  ComputerActionKind,
+  ComputerStep,
+  PostconditionType,
+} from "@/lib/server/computer/types";
 import type {
   CalendarProposal,
   CallProposal,
   CommsChannel,
   CommsReplyProposal,
+  ComputerProposal,
   MeetingSummaryResult,
   MemoryCategory,
 } from "@/lib/types";
@@ -176,6 +187,144 @@ function sanitizeCallProposal(
   };
 }
 
+const VALID_COMPUTER_ACTIONS = new Set<ComputerActionKind>([
+  "browser.navigate",
+  "browser.click",
+  "browser.type",
+  "browser.scroll",
+  "browser.press",
+  "browser.wait",
+  "browser.extract_summary",
+  "browser.screenshot",
+  "desktop.launch_app",
+  "desktop.focus_window",
+  "desktop.list_windows",
+  "desktop.get_active_window",
+  "desktop.click",
+  "desktop.double_click",
+  "desktop.type_text",
+  "desktop.hotkey",
+  "desktop.scroll",
+  "desktop.screenshot",
+]);
+
+const VALID_POSTCONDITIONS = new Set<PostconditionType>([
+  "urlMatches",
+  "selectorVisible",
+  "textContains",
+  "activeWindowMatches",
+  "screenChanged",
+]);
+
+function sanitizeComputerProposal(
+  raw: unknown
+): Omit<ComputerProposal, "status"> | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  const target = raw.target;
+  const sensitivity = raw.sensitivity;
+  const summary = asNonEmptyString(raw.summary);
+  if (
+    (target !== "browser" && target !== "desktop") ||
+    (sensitivity !== "public" &&
+      sensitivity !== "authenticated" &&
+      sensitivity !== "restricted") ||
+    !summary ||
+    !Array.isArray(raw.steps) ||
+    raw.steps.length === 0
+  ) {
+    return null;
+  }
+
+  const steps: ComputerStep[] = [];
+
+  for (let i = 0; i < raw.steps.length; i++) {
+    const s = raw.steps[i];
+    if (!isPlainObject(s)) {
+      return null;
+    }
+    const kind = String(s.kind || "").trim() as ComputerActionKind;
+    if (!VALID_COMPUTER_ACTIONS.has(kind)) {
+      return null;
+    }
+
+    const step: ComputerStep = {
+      index: i,
+      kind,
+      targetUrl: asOptionalString(s.targetUrl),
+      windowTitle: asOptionalString(s.windowTitle),
+      recipient: asOptionalString(s.recipient),
+      selector: asOptionalString(s.selector),
+      text: asOptionalString(s.text),
+      keyCombo: asOptionalString(s.keyCombo),
+      appId: asOptionalString(s.appId),
+      x: typeof s.x === "number" && Number.isFinite(s.x) ? s.x : undefined,
+      y: typeof s.y === "number" && Number.isFinite(s.y) ? s.y : undefined,
+      scrollAmount:
+        typeof s.scrollAmount === "number" && Number.isFinite(s.scrollAmount)
+          ? s.scrollAmount
+          : undefined,
+      scrollDirection:
+        s.scrollDirection === "up" || s.scrollDirection === "down"
+          ? s.scrollDirection
+          : undefined,
+      waitMs:
+        typeof s.waitMs === "number" && Number.isFinite(s.waitMs)
+          ? s.waitMs
+          : undefined,
+      includeWindowTitle:
+        typeof s.includeWindowTitle === "boolean"
+          ? s.includeWindowTitle
+          : undefined,
+    };
+
+    if (
+      isPlainObject(s.postcondition) &&
+      VALID_POSTCONDITIONS.has(s.postcondition.type as PostconditionType)
+    ) {
+      const val = asNonEmptyString(s.postcondition.value);
+      if (val) {
+        step.postcondition = {
+          type: s.postcondition.type as PostconditionType,
+          value: val,
+        };
+      }
+    }
+
+    steps.push(step);
+  }
+
+  const computedRisk = classifyProposalRisk(steps);
+  const requestedRisk =
+    raw.riskTier === "low" || raw.riskTier === "medium" || raw.riskTier === "high"
+      ? raw.riskTier
+      : computedRisk;
+  const effectiveRisk = maxRiskTier(requestedRisk, computedRisk);
+  const checkScope =
+    effectiveRisk === "high" ? "explicit_high" : "standard";
+
+  const policy = validateProposalPolicy({
+    target,
+    riskTier: effectiveRisk,
+    sensitivity,
+    approvalScope: checkScope,
+    steps,
+  });
+
+  if (!policy.valid) {
+    return null;
+  }
+
+  return {
+    target,
+    riskTier: effectiveRisk,
+    sensitivity,
+    summary,
+    steps,
+  };
+}
+
 export function validateChatReplyPayload(raw: unknown): {
   reply: string;
   spokenReply: string;
@@ -183,6 +332,7 @@ export function validateChatReplyPayload(raw: unknown): {
   calendarProposal: Omit<CalendarProposal, "status"> | null;
   commsProposal: Omit<CommsReplyProposal, "status"> | null;
   callProposal: Omit<CallProposal, "status"> | null;
+  computerProposal: Omit<ComputerProposal, "status"> | null;
 } {
   if (!isPlainObject(raw)) {
     throw new Error("Invalid chat payload: expected an object.");
@@ -202,6 +352,7 @@ export function validateChatReplyPayload(raw: unknown): {
     calendarProposal: sanitizeCalendarProposal(raw.calendarProposal),
     commsProposal: sanitizeCommsProposal(raw.commsProposal),
     callProposal: sanitizeCallProposal(raw.callProposal),
+    computerProposal: sanitizeComputerProposal(raw.computerProposal),
   };
 }
 

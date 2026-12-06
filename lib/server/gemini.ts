@@ -34,6 +34,7 @@ import type {
   CallProposal,
   CommsItem,
   CommsReplyProposal,
+  ComputerProposal,
   MeetingSummaryResult,
   MemoryCategory,
   MemoryItem,
@@ -123,6 +124,7 @@ export async function generateUltronChatReply(params: {
   calendarProposal: Omit<CalendarProposal, "status"> | null;
   commsProposal: Omit<CommsReplyProposal, "status"> | null;
   callProposal: Omit<CallProposal, "status"> | null;
+  computerProposal: Omit<ComputerProposal, "status"> | null;
 }> {
   const calendarContext =
     params.calendarEvents && params.calendarEvents.length > 0
@@ -153,7 +155,8 @@ export async function generateUltronChatReply(params: {
 2. Extract ONLY genuinely new, durable personal facts, goals, SYBSc CS subjects, fitness/diet targets, EMPOWERLIFE4U tasks, people, or reminders into memoriesToSave (do not duplicate existing memories).
 3. If Sir asks to schedule a meeting/event/reminder on Google Calendar (e.g. "meeting kal 4 baje set karo"), populate calendarProposal with ISO-8601 timestamps in +05:30 offset (default 1 hour duration if unspecified) and confirm the proposed slot for approval; otherwise set calendarProposal to null.
 4. If Sir asks to reply to or send an email/message (Gmail, WhatsApp, Telegram, SMS, Instagram, Facebook), populate commsProposal with channel, recipient ("to"), optional subject/threadId/commsItemId from RECENT INBOUND MESSAGES, and the exact message body for approval before sending; otherwise set commsProposal to null.
-5. If Sir asks to place a phone call to someone and deliver a message (e.g. "call mom and tell her to make my tiffin"), populate callProposal with toName, toPhone (look up phone number from ACTIVE MEMORIES if stored, otherwise empty string ""), objective (clear instruction of what to tell/ask on the call), and language (DEFAULT to "Marathi" unless Sir explicitly requests Hindi, English, or another language); otherwise set callProposal to null.`;
+5. If Sir asks to place a phone call to someone and deliver a message (e.g. "call mom and tell her to make my tiffin"), populate callProposal with toName, toPhone (look up phone number from ACTIVE MEMORIES if stored, otherwise empty string ""), objective (clear instruction of what to tell/ask on the call), and language (DEFAULT to "Marathi" unless Sir explicitly requests Hindi, English, or another language); otherwise set callProposal to null.
+6. If Sir asks to control the dedicated Chromium browser (open a public HTTPS website, read/summarize a page) or launch a whitelisted desktop GUI app (only "code", "libreoffice", "nautilus"), populate computerProposal with structured allowlisted steps and postconditions for approval (NEVER propose terminal apps, shell commands, or restricted banking/auth domains); otherwise set computerProposal to null.`;
 
   const useFastModel = !isComplexPrompt(params.message);
 

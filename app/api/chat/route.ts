@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readCommsVault } from "@/lib/server/comms-vault";
+import { issueProposalToken } from "@/lib/server/computer/approval";
 import { generateUltronChatReply } from "@/lib/server/gemini";
 import {
   fetchRecentGmailMessages,
@@ -21,6 +22,7 @@ import type {
   CallProposal,
   CommsItem,
   CommsReplyProposal,
+  ComputerProposal,
   MemoryItem,
 } from "@/lib/types";
 
@@ -189,6 +191,31 @@ export async function POST(request: Request) {
       };
     }
 
+    let computerProposal: ComputerProposal | null = null;
+    if (result.computerProposal) {
+      let proposalToken: string | undefined;
+      let proposalExpiresAt: number | undefined;
+      try {
+        const issued = issueProposalToken({
+          target: result.computerProposal.target,
+          riskTier: result.computerProposal.riskTier,
+          sensitivity: result.computerProposal.sensitivity,
+          summary: result.computerProposal.summary,
+          steps: result.computerProposal.steps,
+        });
+        proposalToken = issued.proposalToken;
+        proposalExpiresAt = issued.expiresAt;
+      } catch {
+        proposalToken = undefined;
+        proposalExpiresAt = undefined;
+      }
+      computerProposal = {
+        ...result.computerProposal,
+        status: "pending_approval",
+        ...(proposalToken ? { proposalToken, proposalExpiresAt } : {}),
+      };
+    }
+
     return NextResponse.json({
       reply: result.reply,
       spokenReply: result.spokenReply,
@@ -196,6 +223,7 @@ export async function POST(request: Request) {
       calendarProposal,
       commsProposal,
       callProposal,
+      computerProposal,
     });
   } catch (error) {
     const msg =

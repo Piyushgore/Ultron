@@ -4,17 +4,22 @@ import {
   CalendarPlus,
   CheckCircle2,
   ExternalLink,
+  Monitor,
   PhoneCall,
   Send,
+  ShieldAlert,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { useState } from "react";
 import { CodeBlock } from "@/components/CodeBlock";
+import type { ComputerProposalUiState } from "@/lib/client/computer-proposal-client";
 import type {
   CalendarProposal,
   CallProposal,
   ChatMessage,
   CommsReplyProposal,
+  ComputerProposal,
 } from "@/lib/types";
 
 interface ContentSegment {
@@ -80,12 +85,16 @@ function renderInlineFormatting(line: string) {
 
 export function MessageRenderer(props: {
   message: ChatMessage;
+  computerUiState?: ComputerProposalUiState;
   onApproveCalendar?: (messageId: string, proposal: CalendarProposal) => void;
   onDismissCalendar?: (messageId: string) => void;
   onApproveComms?: (messageId: string, proposal: CommsReplyProposal) => void;
   onDismissComms?: (messageId: string) => void;
   onApproveCall?: (messageId: string, proposal: CallProposal) => void;
   onDismissCall?: (messageId: string) => void;
+  onToggleComputerHighRisk?: (messageId: string, checked: boolean) => void;
+  onApproveComputer?: (messageId: string, proposal: ComputerProposal) => void;
+  onRejectComputer?: (messageId: string) => void;
 }) {
   const { message } = props;
   const [phoneInput, setPhoneInput] = useState(
@@ -375,6 +384,171 @@ export function MessageRenderer(props: {
                 )}
             </div>
           )}
+
+        {message.computerProposal && (
+          <div
+            className={`mt-3 rounded-xl border p-3 text-xs ${
+              message.computerProposal.riskTier === "high"
+                ? "border-[#ff3046]/55 bg-[#19070b]/80"
+                : "border-[#00e5ff]/40 bg-black/55"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono uppercase tracking-wider text-[#00e5ff]">
+                <Monitor className="h-3.5 w-3.5" />
+                <span>
+                  Computer Proposal &bull; {message.computerProposal.target}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase">
+                <span
+                  className={`rounded-full px-2 py-0.5 border ${
+                    message.computerProposal.riskTier === "high"
+                      ? "border-[#ff3046]/60 bg-[#ff3046]/20 text-[#ff7080]"
+                      : message.computerProposal.riskTier === "medium"
+                        ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
+                        : "border-emerald-400/40 bg-emerald-400/15 text-emerald-300"
+                  }`}
+                >
+                  risk: {message.computerProposal.riskTier}
+                </span>
+                <span className="rounded-full border border-white/15 px-2 py-0.5 text-zinc-400">
+                  {message.computerProposal.sensitivity}
+                </span>
+                {message.computerProposal.status === "queued" && (
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Queued
+                  </span>
+                )}
+                {(props.computerUiState?.rejected ||
+                  message.computerProposal.status === "cancelled") && (
+                  <span className="inline-flex items-center gap-1 text-zinc-400">
+                    <XCircle className="h-3.5 w-3.5" />
+                    Rejected
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-2 space-y-2 text-zinc-300">
+              <p className="font-semibold text-white">
+                {message.computerProposal.summary}
+              </p>
+
+              <ol className="space-y-1 rounded-lg border border-white/10 bg-black/60 p-2 font-mono text-[11px] text-zinc-300">
+                {message.computerProposal.steps.map((step, idx) => (
+                  <li key={`${step.kind}-${idx}`} className="leading-snug">
+                    <span className="text-[#00e5ff]">{idx + 1}.</span>{" "}
+                    <span className="text-white">{step.kind}</span>
+                    {step.targetUrl ? ` -> ${step.targetUrl}` : ""}
+                    {step.appId ? ` (${step.appId})` : ""}
+                    {step.selector ? ` [${step.selector}]` : ""}
+                    {step.keyCombo ? ` <${step.keyCombo}>` : ""}
+                    {step.text ? ` "${step.text}"` : ""}
+                  </li>
+                ))}
+              </ol>
+
+              {message.computerProposal.taskId &&
+                message.computerProposal.status === "queued" && (
+                  <p className="font-mono text-[11px] text-emerald-300">
+                    Task queued: {message.computerProposal.taskId}
+                  </p>
+                )}
+            </div>
+
+            {message.computerProposal.status === "pending_approval" &&
+              !props.computerUiState?.rejected && (
+                <div className="mt-3 space-y-2.5">
+                  {props.computerUiState?.expired && (
+                    <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">
+                      This proposal token has expired. Ask ULTRON for a fresh proposal before queueing.
+                    </p>
+                  )}
+
+                  {!message.computerProposal.proposalToken &&
+                    !props.computerUiState?.expired && (
+                      <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 font-mono text-[11px] text-amber-200">
+                        Missing server proposal token (approval secret unavailable). Execution cannot be queued.
+                      </p>
+                    )}
+
+                  {message.computerProposal.riskTier === "high" &&
+                    !props.computerUiState?.expired &&
+                    Boolean(message.computerProposal.proposalToken) && (
+                      <label className="flex items-start gap-2 rounded-lg border border-[#ff3046]/50 bg-[#ff3046]/10 p-2.5 text-[11px] text-red-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(props.computerUiState?.highRiskAck)}
+                          disabled={Boolean(props.computerUiState?.submitting)}
+                          onChange={(e) =>
+                            props.onToggleComputerHighRisk?.(
+                              message.id,
+                              e.target.checked
+                            )
+                          }
+                          className="mt-0.5 accent-[#ff3046]"
+                        />
+                        <span>
+                          <span className="inline-flex items-center gap-1 font-mono font-semibold uppercase text-[#ff7080]">
+                            <ShieldAlert className="h-3.5 w-3.5" />
+                            High-Risk Action:
+                          </span>{" "}
+                          I have verified these exact steps and explicitly confirm executing them on my machine.
+                        </span>
+                      </label>
+                    )}
+
+                  {props.computerUiState?.error && (
+                    <p className="rounded-lg border border-[#ff3046]/45 bg-[#ff3046]/10 px-2.5 py-1.5 font-mono text-[11px] text-red-200">
+                      {props.computerUiState.error}
+                    </p>
+                  )}
+
+                  {props.onApproveComputer && (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          Boolean(props.computerUiState?.submitting) ||
+                          Boolean(props.computerUiState?.expired) ||
+                          !message.computerProposal.proposalToken ||
+                          (message.computerProposal.riskTier === "high" &&
+                            !props.computerUiState?.highRiskAck)
+                        }
+                        onClick={() =>
+                          props.onApproveComputer?.(
+                            message.id,
+                            message.computerProposal!
+                          )
+                        }
+                        className={`rounded-lg px-3 py-1.5 font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          message.computerProposal.riskTier === "high"
+                            ? "bg-[#ff3046] hover:bg-[#ff475b]"
+                            : "bg-[#00b4cc] text-black hover:bg-[#00d4f0]"
+                        }`}
+                      >
+                        {props.computerUiState?.submitting
+                          ? "Queueing..."
+                          : message.computerProposal.riskTier === "high"
+                            ? "Confirm High-Risk & Queue"
+                            : "Approve & Queue"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(props.computerUiState?.submitting)}
+                        onClick={() => props.onRejectComputer?.(message.id)}
+                        className="rounded-lg border border-white/15 px-3 py-1.5 text-zinc-300 hover:bg-white/5 cursor-pointer disabled:opacity-40"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -79,6 +79,71 @@ export interface CallProposal {
   callSid?: string;
 }
 
+export interface ComputerProposalStep {
+  index: number;
+  kind:
+    | "browser.navigate"
+    | "browser.click"
+    | "browser.type"
+    | "browser.scroll"
+    | "browser.press"
+    | "browser.wait"
+    | "browser.extract_summary"
+    | "browser.screenshot"
+    | "desktop.launch_app"
+    | "desktop.focus_window"
+    | "desktop.list_windows"
+    | "desktop.get_active_window"
+    | "desktop.click"
+    | "desktop.double_click"
+    | "desktop.type_text"
+    | "desktop.hotkey"
+    | "desktop.scroll"
+    | "desktop.screenshot";
+  targetUrl?: string;
+  windowTitle?: string;
+  recipient?: string;
+  selector?: string;
+  text?: string;
+  keyCombo?: string;
+  x?: number;
+  y?: number;
+  scrollAmount?: number;
+  scrollDirection?: "up" | "down";
+  waitMs?: number;
+  appId?: string;
+  includeWindowTitle?: boolean;
+  postcondition?: {
+    type:
+      | "urlMatches"
+      | "selectorVisible"
+      | "textContains"
+      | "activeWindowMatches"
+      | "screenChanged";
+    value: string;
+  };
+}
+
+export interface ComputerProposal {
+  target: "browser" | "desktop";
+  riskTier: "low" | "medium" | "high";
+  sensitivity: "public" | "authenticated" | "restricted";
+  summary: string;
+  steps: ComputerProposalStep[];
+  status:
+    | "pending_approval"
+    | "queued"
+    | "running"
+    | "completed"
+    | "failed"
+    | "aborted"
+    | "outcome_unknown"
+    | "cancelled";
+  taskId?: string;
+  proposalToken?: string;
+  proposalExpiresAt?: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -88,6 +153,7 @@ export interface ChatMessage {
   calendarProposal?: CalendarProposal | null;
   commsProposal?: CommsReplyProposal | null;
   callProposal?: CallProposal | null;
+  computerProposal?: ComputerProposal | null;
 }
 
 export interface GoogleStatus {

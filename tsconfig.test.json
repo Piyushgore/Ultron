@@ -9,6 +9,8 @@
   },
   "include": [
     "lib/**/*.ts",
+    "app/api/agent/**/*.ts",
+    "app/api/computer/**/*.ts",
     "tests/**/*.ts"
   ],
   "exclude": [
