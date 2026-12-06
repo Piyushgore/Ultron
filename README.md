@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ULTRON — Personal AI Assistant
 
-## Getting Started
+Private, single-user personal voice AI assistant built with Next.js (App Router, TypeScript), Tailwind CSS, encrypted Upstash Redis / local vault memory, and a multi-provider AI router (**Groq** primary + **Google Gemini** fallback).
 
-First, run the development server:
+## AI Provider Architecture (₹0 Free-Tier Stack)
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- **Primary Reasoning & Structured Outputs (`lib/server/ai/groq-provider.ts`)**:
+  - Uses Groq's OpenAI-compatible Chat Completions API (`https://api.groq.com/openai/v1/chat/completions`) with **zero extra SDK dependencies**.
+  - Deep / complex tasks default to `openai/gpt-oss-120b`; lightweight / low-latency tasks (simple chat, live Twilio call turns, Telegram quick replies) default to `openai/gpt-oss-20b`.
+  - Uses Groq **Structured Outputs** (`response_format: { type: "json_schema", strict: true }` with `additionalProperties: false` and explicit nullable `anyOf` unions) plus runtime validation in `lib/server/ai/validation.ts`.
+- **Automatic Fallback & Routing (`lib/server/ai/router.ts`)**:
+  - Controlled by `AI_PROVIDER` (`auto` | `groq` | `gemini`), `AI_FALLBACK_ENABLED` (`true` | `false`), and `AI_TIMEOUT_MS` (default `18000` ms).
+  - In `auto` mode, ULTRON routes supported reasoning and structured tasks through **Groq** first when `GROQ_API_KEY` is configured, and automatically falls back to **Google Gemini** (`@google/genai`) on timeouts, `429` rate/quota exhaustion, `5xx` errors, or malformed/invalid responses.
+- **Gemini-Retained Capabilities (No Silent Downgrade)**:
+  - **Morning Brief Web Grounding (`generateMorningBriefWithSearch`)**: Retains Gemini `googleSearch` tool grounding for live search citations (falls back gracefully if Gemini is unconfigured or unavailable).
+  - **Multimodal Audio Transcription (`transcribeAudioWithGemini`)**: Retains Gemini multimodal `inlineData` audio transcription for English, Hinglish, and Marathi speech.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Groq Free-Tier Limits & Notes
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+According to Groq documentation for the card-free Free API tier (`openai/gpt-oss-120b`):
+- **30 RPM** (Requests Per Minute)
+- **1,000 RPD** (Requests Per Day)
+- **8,000 TPM** (Tokens Per Minute)
+- **200,000 TPD** (Tokens Per Day)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Limits apply across your Groq organization and may be adjusted by Groq. Do **not** enable paid billing if you want to stay strictly at ₹0; when Groq hits `429`, ULTRON falls back to Gemini automatically if `GEMINI_API_KEY` is configured.
 
-## Learn More
+## Setup
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Copy `.env.example` to `.env.local`:
+   ```bash
+   cp .env.example .env.local
+   ```
+2. Set your server-only keys in `.env.local` (never commit `.env.local`):
+   - `GROQ_API_KEY`: Free key from [console.groq.com](https://console.groq.com)
+   - `GROQ_MODEL=openai/gpt-oss-120b` (optional override)
+   - `GROQ_FAST_MODEL=openai/gpt-oss-20b` (optional override)
+   - `AI_PROVIDER=auto` (`auto` | `groq` | `gemini`)
+   - `AI_FALLBACK_ENABLED=true`
+   - `AI_TIMEOUT_MS=18000`
+   - `GEMINI_API_KEY`: Required for Gemini fallback, Morning Brief live search grounding, and Gemini audio transcription
+3. Run locally:
+   ```bash
+   npm run dev
+   ```
+4. Run checks & unit tests:
+   ```bash
+   npm test
+   npm run lint
+   npm run build
+   ```

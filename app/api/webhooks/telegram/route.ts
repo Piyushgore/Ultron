@@ -2,59 +2,21 @@ import { NextResponse } from "next/server";
 import { getCommsEnvConfig } from "@/lib/env";
 import { verifyTelegramSecret } from "@/lib/server/comms-providers";
 import { upsertCommsItems } from "@/lib/server/comms-vault";
+import { generateTelegramReply } from "@/lib/server/gemini";
 import {
   DEFAULT_SEED_MEMORIES,
   readMemoriesFromFile,
 } from "@/lib/server/memory-file";
+import type { MemoryItem } from "@/lib/types";
 
-async function loadMemoryContext(): Promise<string> {
+async function loadMemoriesForTelegram(): Promise<MemoryItem[]> {
   try {
     const stored = await readMemoriesFromFile();
-    const items = stored && stored.length > 0 ? stored : DEFAULT_SEED_MEMORIES;
-    console.log("Telegram loaded memories:", items.length, stored ? "from vault" : "from seed");
-
-    return items
-      .filter((item) => item?.content?.trim())
-      .map((item) => `- [${item.category || "general"}] ${item.content.trim()}`)
-      .join("\n");
+    return stored && stored.length > 0 ? stored : DEFAULT_SEED_MEMORIES;
   } catch (err) {
     console.error("Telegram memory load failed:", err);
-    return "";
+    return DEFAULT_SEED_MEMORIES;
   }
-}
-
-async function generateReply(prompt: string, memoryContext: string): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return "Gemini API key is not configured.";
-
-  const model = process.env.GEMINI_FAST_MODEL || "gemini-3.1-flash-lite";
-  const systemText = memoryContext
-    ? `You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.\n\nKnown memories about Boss (Piyush):\n${memoryContext}`
-    : "You are Ultron, Piyush's personal AI assistant. Reply concisely and clearly.";
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: systemText }],
-        },
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-      }),
-    }
-  );
-
-  if (!res.ok) {
-    throw new Error(`Gemini error: ${res.status} ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  return (
-    data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
-    "I received your message, but couldn't generate a reply."
-  );
 }
 
 async function sendTelegramMessage(chatId: string, text: string) {
@@ -115,8 +77,11 @@ export async function POST(request: Request) {
   ]);
 
   try {
-    const memoryContext = await loadMemoryContext();
-    const reply = await generateReply(String(msg.text), memoryContext);
+    const memories = await loadMemoriesForTelegram();
+    const reply = await generateTelegramReply({
+      message: String(msg.text),
+      memories,
+    });
     await sendTelegramMessage(chatId, reply);
 
     await upsertCommsItems([

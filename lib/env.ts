@@ -10,6 +10,45 @@ export function getGeminiApiKey(): string | null {
   return getRequiredEnv("GEMINI_API_KEY");
 }
 
+export function getGroqConfig(): {
+  apiKey: string | null;
+  model: string;
+  fastModel: string;
+} {
+  return {
+    apiKey: getRequiredEnv("GROQ_API_KEY"),
+    model: getRequiredEnv("GROQ_MODEL") || "openai/gpt-oss-120b",
+    fastModel: getRequiredEnv("GROQ_FAST_MODEL") || "openai/gpt-oss-20b",
+  };
+}
+
+export type AiProviderSetting = "auto" | "groq" | "gemini";
+
+export function getAiProviderConfig(): {
+  provider: AiProviderSetting;
+  fallbackEnabled: boolean;
+  timeoutMs: number;
+} {
+  const raw = (getRequiredEnv("AI_PROVIDER") || "auto").toLowerCase();
+  const provider: AiProviderSetting =
+    raw === "groq" || raw === "gemini" ? raw : "auto";
+  const fallbackRaw = getRequiredEnv("AI_FALLBACK_ENABLED");
+  const fallbackEnabled = fallbackRaw
+    ? fallbackRaw.toLowerCase() !== "false" && fallbackRaw !== "0"
+    : true;
+  const parsedTimeout = Number(getRequiredEnv("AI_TIMEOUT_MS") || "18000");
+  const timeoutMs =
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? Math.min(45000, Math.max(3000, Math.round(parsedTimeout)))
+      : 18000;
+
+  return {
+    provider,
+    fallbackEnabled,
+    timeoutMs,
+  };
+}
+
 export function getElevenLabsConfig(): {
   apiKey: string | null;
   voiceId: string | null;

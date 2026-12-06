@@ -166,9 +166,9 @@ export default function HomePage() {
     fetch("/api/health")
       .then((r) => r.json())
       .then((h) => {
-        if (active && !h.geminiConfigured) {
+        if (active && !h.aiConfigured && !h.geminiConfigured) {
           setApiBanner(
-            "GEMINI_API_KEY is missing in .env.local. Add it to activate Ultron's brain."
+            "GROQ_API_KEY and GEMINI_API_KEY are missing in .env.local. Add at least one to activate Ultron's brain."
           );
         }
       })

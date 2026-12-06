@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "tsc -p tsconfig.test.json && node -r ./tests/alias-loader.cjs --test .test-dist/tests/*.test.js"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",
