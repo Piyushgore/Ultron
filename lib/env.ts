@@ -71,15 +71,76 @@ export function getGoogleOAuthConfig(): {
 
 let ephemeralFallbackSecret: string | null = null;
 
+export function isPreviewEnvironment(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return env.VERCEL_ENV === "preview";
+}
+
+export const DEFAULT_COMPUTER_KEY_PREFIX = "ultron:cu";
+
+const VALID_KEY_PREFIX_RE = /^[a-zA-Z0-9][a-zA-Z0-9:_-]{1,46}[a-zA-Z0-9]$/;
+
+export function validateComputerKeyPrefix(raw: string): string {
+  if (typeof raw !== "string" || raw.length === 0 || raw !== raw.trim()) {
+    throw new Error(
+      "ULTRON_CU_KEY_PREFIX must be a non-empty string without leading or trailing whitespace."
+    );
+  }
+  if (raw.length < 3 || raw.length > 48) {
+    throw new Error(
+      "ULTRON_CU_KEY_PREFIX must be between 3 and 48 characters."
+    );
+  }
+  if (!VALID_KEY_PREFIX_RE.test(raw) || raw.includes("::")) {
+    throw new Error(
+      "ULTRON_CU_KEY_PREFIX contains unsafe characters or consecutive colons."
+    );
+  }
+  if (raw === "ultron:cu:usage" || raw.startsWith("ultron:cu:usage:") || raw.endsWith(":usage")) {
+    throw new Error(
+      "ULTRON_CU_KEY_PREFIX cannot collide with the globally shared usage counter namespace."
+    );
+  }
+  return raw;
+}
+
+export function getComputerKeyPrefix(
+  override?: string,
+  env: Record<string, string | undefined> = process.env
+): string {
+  if (override !== undefined) {
+    return validateComputerKeyPrefix(override);
+  }
+  const raw = env.ULTRON_CU_KEY_PREFIX;
+  if (raw === undefined) {
+    if (isPreviewEnvironment(env)) {
+      throw new Error(
+        "ULTRON_CU_KEY_PREFIX must be explicitly set in Vercel Preview (e.g. ultron:cu:preview) to isolate Preview from Production Redis."
+      );
+    }
+    return DEFAULT_COMPUTER_KEY_PREFIX;
+  }
+  const validated = validateComputerKeyPrefix(raw);
+  if (isPreviewEnvironment(env) && validated === DEFAULT_COMPUTER_KEY_PREFIX) {
+    throw new Error(
+      "ULTRON_CU_KEY_PREFIX cannot be set to 'ultron:cu' in Vercel Preview."
+    );
+  }
+  return validated;
+}
+
 export function getSessionSecret(): string {
   const configured =
-    getRequiredEnv("APP_SESSION_SECRET") || getRequiredEnv("ULTRON_VAULT_KEY");
+    getRequiredEnv("APP_SESSION_SECRET") ||
+    getRequiredEnv("ULTRON_VAULT_SECRET") ||
+    getRequiredEnv("ULTRON_VAULT_KEY");
   if (configured) {
     return configured;
   }
-  if (process.env.NODE_ENV === "production") {
+  if (process.env.NODE_ENV === "production" || isPreviewEnvironment()) {
     throw new Error(
-      "APP_SESSION_SECRET or ULTRON_VAULT_KEY must be set in production."
+      "APP_SESSION_SECRET, ULTRON_VAULT_SECRET, or ULTRON_VAULT_KEY must be set in production and preview."
     );
   }
   if (!ephemeralFallbackSecret) {
@@ -93,7 +154,37 @@ export function getSessionSecret(): string {
 }
 
 export function getVaultSecret(): string {
-  return getRequiredEnv("ULTRON_VAULT_KEY") || getSessionSecret();
+  return (
+    getRequiredEnv("ULTRON_VAULT_SECRET") ||
+    getRequiredEnv("ULTRON_VAULT_KEY") ||
+    getSessionSecret()
+  );
+}
+
+export function validatePreviewRequiredSecrets(
+  env: Record<string, string | undefined> = process.env
+): { ok: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (!env.ULTRON_CU_KEY_PREFIX?.trim()) {
+    missing.push("ULTRON_CU_KEY_PREFIX");
+  }
+  if (!env.ULTRON_AGENT_TOKEN?.trim()) {
+    missing.push("ULTRON_AGENT_TOKEN");
+  }
+  if (!env.ULTRON_AGENT_APPROVAL_SECRET?.trim()) {
+    missing.push("ULTRON_AGENT_APPROVAL_SECRET");
+  }
+  if (
+    !env.ULTRON_VAULT_SECRET?.trim() &&
+    !env.ULTRON_VAULT_KEY?.trim() &&
+    !env.APP_SESSION_SECRET?.trim()
+  ) {
+    missing.push("ULTRON_VAULT_SECRET|ULTRON_VAULT_KEY|APP_SESSION_SECRET");
+  }
+  if (!env.ULTRON_ACCESS_PASSCODE?.trim() && !env.ULTRON_PASSCODE_HASH?.trim()) {
+    missing.push("ULTRON_ACCESS_PASSCODE|ULTRON_PASSCODE_HASH");
+  }
+  return { ok: missing.length === 0, missing };
 }
 
 export function getAccessPasscodeConfig(): {
@@ -141,7 +232,16 @@ export function getAgentConfig(): {
         .split(",")
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean)
-    : ["code", "libreoffice", "nautilus"];
+    : [
+        "firefox",
+        "chromium",
+        "vscode",
+        "code",
+        "libreoffice",
+        "file_manager",
+        "nemo",
+        "nautilus",
+      ];
 
   const rawOrigins = getRequiredEnv("AGENT_READONLY_ORIGINS");
   const readOnlyAuthOrigins = rawOrigins

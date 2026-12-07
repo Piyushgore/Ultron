@@ -24,25 +24,33 @@ export type ComputerApprovalScope =
   | "explicit_high";
 
 export type BrowserActionKind =
+  | "browser.launch"
   | "browser.navigate"
   | "browser.click"
   | "browser.type"
   | "browser.scroll"
   | "browser.press"
   | "browser.wait"
+  | "browser.extract"
   | "browser.extract_summary"
-  | "browser.screenshot";
+  | "browser.screenshot"
+  | "browser.back"
+  | "browser.forward"
+  | "browser.close";
 
 export type DesktopActionKind =
   | "desktop.launch_app"
+  | "desktop.launch_allowed_app"
   | "desktop.focus_window"
   | "desktop.list_windows"
   | "desktop.get_active_window"
   | "desktop.click"
   | "desktop.double_click"
+  | "desktop.type"
   | "desktop.type_text"
   | "desktop.hotkey"
   | "desktop.scroll"
+  | "desktop.wait"
   | "desktop.screenshot";
 
 export type ComputerActionKind = BrowserActionKind | DesktopActionKind;
@@ -147,10 +155,15 @@ export interface ComputerStepOutcome {
 
 export interface AgentHeartbeatState {
   agentId: string;
+  version?: string;
   lastSeenAt: number;
   state: "ready" | "busy" | "halted_local" | "halted_cloud" | "eco_standby";
+  mode?: "idle" | "browser" | "desktop";
+  currentTaskId?: string;
   localStopActive: boolean;
   stopReason?: string;
+  hotkeyStatus?: "starting" | "armed" | "unavailable";
+  lastError?: string;
   browserOpen: boolean;
   freeMemMb?: number;
 }

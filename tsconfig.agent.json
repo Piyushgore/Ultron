@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "noEmit": false,
+    "outDir": ".agent-dist",
+    "rootDir": "."
+  },
+  "include": [
+    "agent/**/*.ts",
+    "lib/server/computer/agent-auth.ts",
+    "lib/server/computer/approval.ts",
+    "lib/server/computer/keys.ts",
+    "lib/server/computer/policy.ts",
+    "lib/server/computer/types.ts",
+    "lib/env.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    ".next",
+    ".test-dist",
+    ".agent-dist"
+  ]
+}

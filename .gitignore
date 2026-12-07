@@ -45,3 +45,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# ULTRON local agent build output & state
+/.agent-dist/
+/.ultron-agent/
+*.log

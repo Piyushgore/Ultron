@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { getVaultSecret } from "@/lib/env";
+import { getComputerKeys } from "@/lib/server/computer/keys";
 import {
   buildCanonicalApprovalPayload,
   signApprovalPayload,
@@ -135,7 +136,7 @@ local proposalExpiresAt = tonumber(ARGV[13] or "0")
 local proposalTtlSec = tonumber(ARGV[14] or "180")
 local keyPrefix = ARGV[15]
 if not keyPrefix or keyPrefix == "" then
-  keyPrefix = "ultron:cu"
+  return cjson.encode({ ok = false, code = "MISSING_KEY_PREFIX" })
 end
 
 local function keyType(k)
@@ -325,7 +326,7 @@ local terminalTtlSec = tonumber(ARGV[7])
 local activeTtlSec = tonumber(ARGV[8])
 local keyPrefix = ARGV[9]
 if not keyPrefix or keyPrefix == "" then
-  keyPrefix = "ultron:cu"
+  return cjson.encode({ status = "MISSING_KEY_PREFIX", ops = 1 })
 end
 local maxScanIterations = tonumber(ARGV[10] or "5")
 if maxScanIterations < 1 then maxScanIterations = 1 end
@@ -572,7 +573,7 @@ local killTtlSec = tonumber(ARGV[3])
 local terminalTtlSec = tonumber(ARGV[4])
 local keyPrefix = ARGV[5]
 if not keyPrefix or keyPrefix == "" then
-  keyPrefix = "ultron:cu"
+  return cjson.encode({ ok = false, killConfirmed = false, abortedQueued = 0, code = "MISSING_KEY_PREFIX", ops = 1 })
 end
 local maxDrainBatch = tonumber(ARGV[6] or "5")
 local bumpStopGen = tostring(ARGV[7] or "1")
@@ -667,7 +668,7 @@ local nowMs = tonumber(ARGV[1])
 local fenceCooldownMs = tonumber(ARGV[2])
 local keyPrefix = ARGV[3]
 if not keyPrefix or keyPrefix == "" then
-  keyPrefix = "ultron:cu"
+  return cjson.encode({ ok = false, code = "MISSING_KEY_PREFIX" })
 end
 
 local qlen = redis.call("LLEN", queueKey)
@@ -758,8 +759,10 @@ export async function enqueueApprovedComputerTask(params: {
   vaultSecret?: string;
   dnsLookup?: DnsLookupFn;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{ taskId: string; meta: ComputerTaskMeta; budget: BudgetStatus }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
 
   const policy = validateProposalPolicy({
     target: params.target,
@@ -793,8 +796,8 @@ export async function enqueueApprovedComputerTask(params: {
     params.taskIdOverride || `cu-${now}-${crypto.randomUUID().slice(0, 8)}`;
   const expiresAt = now + (params.expiresInMs ?? DEFAULT_UNCLAIMED_EXPIRY_MS);
   const propKey = params.proposalId
-    ? proposalUsedKey(params.proposalId)
-    : `ultron:cu:proposal_direct:${taskId}`;
+    ? keys.proposalUsedKey(params.proposalId)
+    : keys.proposalDirectKey(taskId);
   const propExpAt = params.proposalExpiresAt ?? 0;
   const propTtlSec =
     propExpAt > 0
@@ -830,7 +833,7 @@ export async function enqueueApprovedComputerTask(params: {
 
   await redis.command([
     "SET",
-    payloadKey(taskId),
+    keys.payloadKey(taskId),
     cipherText,
     "EX",
     ACTIVE_TASK_TTL_SEC,
@@ -841,13 +844,13 @@ export async function enqueueApprovedComputerTask(params: {
     rawRes = await redis.evalScript<string>(
       ENQUEUE_LUA_SCRIPT,
       [
-        payloadKey(taskId),
-        metaKey(taskId),
-        QUEUE_KEY,
-        HEAD_KEY,
-        KILL_KEY,
+        keys.payloadKey(taskId),
+        keys.metaKey(taskId),
+        keys.queueKey,
+        keys.headKey,
+        keys.killKey,
         propKey,
-        STOP_GEN_KEY,
+        keys.stopGenKey,
       ],
       [
         taskId,
@@ -864,11 +867,11 @@ export async function enqueueApprovedComputerTask(params: {
         ACTIVE_TASK_TTL_SEC,
         propExpAt,
         propTtlSec,
-        "ultron:cu",
+        keys.prefix,
       ]
     );
   } catch (err) {
-    await redis.command(["DEL", payloadKey(taskId)]).catch(() => undefined);
+    await redis.command(["DEL", keys.payloadKey(taskId)]).catch(() => undefined);
     if (err instanceof ComputerQueueUnavailableError) {
       throw err;
     }
@@ -891,7 +894,7 @@ export async function enqueueApprovedComputerTask(params: {
     rollbackComplete?: boolean;
   };
   if (!parsed.ok) {
-    await redis.command(["DEL", payloadKey(taskId)]).catch(() => undefined);
+    await redis.command(["DEL", keys.payloadKey(taskId)]).catch(() => undefined);
     if (parsed.code === "PROPOSAL_TOKEN_REPLAYED") {
       throw new EnqueueRejectedError({
         message: "Proposal token has already been committed.",
@@ -971,19 +974,21 @@ export async function reconcileProposalEnqueue(params: {
   expiresAt?: number;
   nowMs?: number;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{
   state: "committed" | "not_committed";
   taskId: string;
   meta: ComputerTaskMeta | null;
 }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
   const now = params.nowMs ?? Date.now();
   await redis.chargeAndAssertBudget(3, { nowMs: now });
 
-  const propKey = proposalUsedKey(params.proposalId);
+  const propKey = keys.proposalUsedKey(params.proposalId);
   const [propVal, meta] = await Promise.all([
     redis.command<string | null>(["GET", propKey]),
-    readTaskMeta(params.taskId, redis),
+    readTaskMeta(params.taskId, redis, params.keyPrefix),
   ]);
 
   const isTaskCommitted =
@@ -1056,12 +1061,14 @@ function parseMetaHash(
 
 export async function readTaskMeta(
   taskId: string,
-  redis?: ComputerRedisClient
+  redis?: ComputerRedisClient,
+  keyPrefix?: string
 ): Promise<ComputerTaskMeta | null> {
   const client = redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(keyPrefix);
   const raw = await client.command<Record<string, string> | string[] | null>([
     "HGETALL",
-    metaKey(taskId),
+    keys.metaKey(taskId),
   ]);
   return parseMetaHash(raw);
 }
@@ -1074,6 +1081,7 @@ export async function pollAndClaimNextTask(params: {
   approvalSecret?: string | null;
   vaultSecret?: string;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{
   killSwitch: boolean;
   ecoStandby?: boolean;
@@ -1083,6 +1091,7 @@ export async function pollAndClaimNextTask(params: {
   budget: BudgetStatus;
 }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
   const now = params.nowMs ?? Date.now();
 
   let budget: BudgetStatus;
@@ -1105,7 +1114,7 @@ export async function pollAndClaimNextTask(params: {
   if (params.heartbeat) {
     await redis.command([
       "SET",
-      HEARTBEAT_KEY,
+      keys.heartbeatKey,
       JSON.stringify({ ...params.heartbeat, lastSeenAt: now }),
       "EX",
       120,
@@ -1114,7 +1123,7 @@ export async function pollAndClaimNextTask(params: {
 
   const [killVal, headVal, activeVal] = await redis.command<
     [string | null, string | null, string | null]
-  >(["MGET", KILL_KEY, HEAD_KEY, ACTIVE_KEY]);
+  >(["MGET", keys.killKey, keys.headKey, keys.activeKey]);
 
   if (killVal) {
     return {
@@ -1129,9 +1138,9 @@ export async function pollAndClaimNextTask(params: {
     if (activeVal) {
       shouldAttemptClaim = true;
     } else {
-      const qlen = await redis.command<number>(["LLEN", QUEUE_KEY]);
+      const qlen = await redis.command<number>(["LLEN", keys.queueKey]);
       if (qlen > 0) {
-        await redis.command(["SET", HEAD_KEY, "1"]);
+        await redis.command(["SET", keys.headKey, "1"]);
         shouldAttemptClaim = true;
       }
     }
@@ -1164,7 +1173,7 @@ export async function pollAndClaimNextTask(params: {
   const leaseId = `lease-${crypto.randomUUID()}`;
   const rawClaim = await redis.evalScript<string>(
     CLAIM_LUA_SCRIPT,
-    [QUEUE_KEY, HEAD_KEY, ACTIVE_KEY, KILL_KEY],
+    [keys.queueKey, keys.headKey, keys.activeKey, keys.killKey],
     [
       now,
       leaseId,
@@ -1174,7 +1183,7 @@ export async function pollAndClaimNextTask(params: {
       FENCE_COOLDOWN_MS,
       TERMINAL_TASK_TTL_SEC,
       ACTIVE_TASK_TTL_SEC,
-      "ultron:cu",
+      keys.prefix,
       MAX_CLAIM_SCAN_ITERATIONS,
     ]
   );
@@ -1239,8 +1248,8 @@ export async function pollAndClaimNextTask(params: {
   const [rawMeta, cipherPayload] = await redis.pipeline<
     [Record<string, string> | string[] | null, string | null]
   >([
-    ["HGETALL", metaKey(claim.taskId)],
-    ["GET", payloadKey(claim.taskId)],
+    ["HGETALL", keys.metaKey(claim.taskId)],
+    ["GET", keys.payloadKey(claim.taskId)],
   ]);
 
   if (
@@ -1272,6 +1281,7 @@ export async function pollAndClaimNextTask(params: {
       abortCode: "PAYLOAD_OR_META_UNREADABLE",
       nowMs: now,
       redis,
+      keyPrefix: params.keyPrefix,
     });
     return {
       killSwitch: false,
@@ -1295,6 +1305,7 @@ export async function pollAndClaimNextTask(params: {
       abortCode: integrity.reason || "APPROVAL_INTEGRITY_FAILED",
       nowMs: now,
       redis,
+      keyPrefix: params.keyPrefix,
     });
     return {
       killSwitch: false,
@@ -1316,15 +1327,17 @@ async function failCorruptClaimedTask(params: {
   abortCode: string;
   nowMs: number;
   redis: ComputerRedisClient;
+  keyPrefix?: string;
 }) {
+  const keys = getComputerKeys(params.keyPrefix);
   await params.redis.chargeAndAssertBudget(11, { nowMs: params.nowMs });
   await params.redis.evalScript(
     REPORT_LUA_SCRIPT,
     [
-      metaKey(params.taskId),
-      payloadKey(params.taskId),
-      ACTIVE_KEY,
-      KILL_KEY,
+      keys.metaKey(params.taskId),
+      keys.payloadKey(params.taskId),
+      keys.activeKey,
+      keys.killKey,
     ],
     [
       params.taskId,
@@ -1347,13 +1360,20 @@ export async function renewTaskLease(params: {
   currentStepIndex: number;
   nowMs?: number;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{ ok: boolean; code?: string; leaseExpiresAt?: number }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
   const now = params.nowMs ?? Date.now();
   await redis.chargeAndAssertBudget(11, { nowMs: now });
   const raw = await redis.evalScript<string>(
     LEASE_RENEW_LUA_SCRIPT,
-    [metaKey(params.taskId), payloadKey(params.taskId), ACTIVE_KEY, KILL_KEY],
+    [
+      keys.metaKey(params.taskId),
+      keys.payloadKey(params.taskId),
+      keys.activeKey,
+      keys.killKey,
+    ],
     [
       now,
       params.leaseId,
@@ -1382,8 +1402,10 @@ export async function reportTaskProgress(params: {
   nowMs?: number;
   vaultSecret?: string;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{ ok: boolean; status?: string; code?: string; terminal?: boolean }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
   const now = params.nowMs ?? Date.now();
   const plannedOps =
     11 + (params.outcomes ? 1 : 0) + (params.encryptedScreenshot ? 1 : 0);
@@ -1391,7 +1413,12 @@ export async function reportTaskProgress(params: {
 
   const raw = await redis.evalScript<string>(
     REPORT_LUA_SCRIPT,
-    [metaKey(params.taskId), payloadKey(params.taskId), ACTIVE_KEY, KILL_KEY],
+    [
+      keys.metaKey(params.taskId),
+      keys.payloadKey(params.taskId),
+      keys.activeKey,
+      keys.killKey,
+    ],
     [
       params.taskId,
       params.leaseId,
@@ -1420,7 +1447,7 @@ export async function reportTaskProgress(params: {
     );
     await redis.command([
       "SET",
-      resultKey(params.taskId),
+      keys.resultKey(params.taskId),
       cipherResult,
       "EX",
       TERMINAL_TASK_TTL_SEC,
@@ -1430,7 +1457,7 @@ export async function reportTaskProgress(params: {
   if (parsed.ok && params.encryptedScreenshot) {
     await redis.command([
       "SET",
-      screenshotKey(params.taskId),
+      keys.screenshotKey(params.taskId),
       params.encryptedScreenshot,
       "EX",
       SCREENSHOT_TTL_SEC,
@@ -1444,6 +1471,7 @@ export async function triggerEmergencyStop(params?: {
   reason?: string;
   nowMs?: number;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{
   ok: boolean;
   killConfirmed: boolean;
@@ -1454,6 +1482,7 @@ export async function triggerEmergencyStop(params?: {
   code?: string;
 }> {
   const redis = params?.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params?.keyPrefix);
   const now = params?.nowMs ?? Date.now();
   const reason = params?.reason || "USER_UI_STOP";
 
@@ -1502,13 +1531,13 @@ export async function triggerEmergencyStop(params?: {
 
     const raw = await redis.evalScript<string>(
       STOP_LUA_SCRIPT,
-      [QUEUE_KEY, HEAD_KEY, ACTIVE_KEY, KILL_KEY],
+      [keys.queueKey, keys.headKey, keys.activeKey, keys.killKey],
       [
         now,
         reason,
         KILL_TTL_SEC,
         TERMINAL_TASK_TTL_SEC,
-        "ultron:cu",
+        keys.prefix,
         batchDrainLimit,
         batch === 0 ? "1" : "0",
       ]
@@ -1583,14 +1612,16 @@ export async function triggerEmergencyStop(params?: {
 export async function resetEmergencyStop(params?: {
   nowMs?: number;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{ ok: boolean; code?: string; retryAfterSeconds?: number }> {
   const redis = params?.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params?.keyPrefix);
   const now = params?.nowMs ?? Date.now();
   await redis.chargeAndAssertBudget(8, { nowMs: now });
   const raw = await redis.evalScript<string>(
     RESET_LUA_SCRIPT,
-    [QUEUE_KEY, HEAD_KEY, ACTIVE_KEY, KILL_KEY],
-    [now, FENCE_COOLDOWN_MS, "ultron:cu"]
+    [keys.queueKey, keys.headKey, keys.activeKey, keys.killKey],
+    [now, FENCE_COOLDOWN_MS, keys.prefix]
   );
   return JSON.parse(raw) as {
     ok: boolean;
@@ -1605,11 +1636,13 @@ export async function reconcileOutcomeUnknownTask(params: {
   abortCode?: string;
   nowMs?: number;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{ ok: boolean; code?: string }> {
   const redis = params.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params.keyPrefix);
   const now = params.nowMs ?? Date.now();
   await redis.chargeAndAssertBudget(3, { nowMs: now });
-  const meta = await readTaskMeta(params.taskId, redis);
+  const meta = await readTaskMeta(params.taskId, redis, params.keyPrefix);
   if (!meta) {
     return { ok: false, code: "TASK_MISSING" };
   }
@@ -1618,7 +1651,7 @@ export async function reconcileOutcomeUnknownTask(params: {
   }
   await redis.command([
     "HSET",
-    metaKey(params.taskId),
+    keys.metaKey(params.taskId),
     "status",
     params.resolution,
     "abortCode",
@@ -1626,7 +1659,11 @@ export async function reconcileOutcomeUnknownTask(params: {
     "updatedAt",
     String(now),
   ]);
-  await redis.command(["EXPIRE", metaKey(params.taskId), TERMINAL_TASK_TTL_SEC]);
+  await redis.command([
+    "EXPIRE",
+    keys.metaKey(params.taskId),
+    TERMINAL_TASK_TTL_SEC,
+  ]);
   return { ok: true };
 }
 
@@ -1635,6 +1672,7 @@ export async function getComputerSystemStatus(params?: {
   nowMs?: number;
   vaultSecret?: string;
   redis?: ComputerRedisClient;
+  keyPrefix?: string;
 }): Promise<{
   killSwitch: string | null;
   heartbeat: AgentHeartbeatState | null;
@@ -1645,10 +1683,11 @@ export async function getComputerSystemStatus(params?: {
   screenshotDataUrl: string | null;
 }> {
   const redis = params?.redis || getAuthoritativeComputerRedis();
+  const keys = getComputerKeys(params?.keyPrefix);
   const budget = await redis.chargeAndAssertBudget(3, { nowMs: params?.nowMs });
   const [killSwitch, hbRaw, activeTaskId] = await redis.command<
     [string | null, string | null, string | null]
-  >(["MGET", KILL_KEY, HEARTBEAT_KEY, ACTIVE_KEY]);
+  >(["MGET", keys.killKey, keys.heartbeatKey, keys.activeKey]);
 
   let heartbeat: AgentHeartbeatState | null = null;
   if (hbRaw) {
@@ -1665,10 +1704,10 @@ export async function getComputerSystemStatus(params?: {
 
   const lookupId = params?.taskId || activeTaskId;
   if (lookupId) {
-    taskMeta = await readTaskMeta(lookupId, redis);
+    taskMeta = await readTaskMeta(lookupId, redis, params?.keyPrefix);
     const [resCipher, shotCipher] = await redis.command<
       [string | null, string | null]
-    >(["MGET", resultKey(lookupId), screenshotKey(lookupId)]);
+    >(["MGET", keys.resultKey(lookupId), keys.screenshotKey(lookupId)]);
     if (resCipher) {
       outcomes = decryptSensitivePayload<ComputerStepOutcome[]>(
         resCipher,

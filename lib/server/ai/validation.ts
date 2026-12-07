@@ -188,23 +188,31 @@ function sanitizeCallProposal(
 }
 
 const VALID_COMPUTER_ACTIONS = new Set<ComputerActionKind>([
+  "browser.launch",
   "browser.navigate",
   "browser.click",
   "browser.type",
   "browser.scroll",
   "browser.press",
   "browser.wait",
+  "browser.extract",
   "browser.extract_summary",
   "browser.screenshot",
+  "browser.back",
+  "browser.forward",
+  "browser.close",
   "desktop.launch_app",
+  "desktop.launch_allowed_app",
   "desktop.focus_window",
   "desktop.list_windows",
   "desktop.get_active_window",
   "desktop.click",
   "desktop.double_click",
+  "desktop.type",
   "desktop.type_text",
   "desktop.hotkey",
   "desktop.scroll",
+  "desktop.wait",
   "desktop.screenshot",
 ]);
 

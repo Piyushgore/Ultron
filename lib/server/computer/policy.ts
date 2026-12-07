@@ -86,6 +86,7 @@ const RESTRICTED_WINDOW_PATTERNS = [
 
 const HIGH_RISK_ACTION_KINDS = new Set([
   "browser.type",
+  "desktop.type",
   "desktop.type_text",
   "desktop.hotkey",
   "desktop.click",
@@ -93,11 +94,17 @@ const HIGH_RISK_ACTION_KINDS = new Set([
 ]);
 
 const LOW_RISK_ACTION_KINDS = new Set([
+  "browser.launch",
+  "browser.extract",
   "browser.extract_summary",
   "browser.screenshot",
+  "browser.back",
+  "browser.forward",
+  "browser.close",
   "desktop.list_windows",
   "desktop.get_active_window",
   "desktop.screenshot",
+  "desktop.wait",
 ]);
 
 const SAFE_BROWSER_PRESS_KEYS = new Set([
@@ -507,7 +514,10 @@ export function validateProposalPolicy(params: {
       };
     }
 
-    if (step.kind === "desktop.launch_app") {
+    if (
+      step.kind === "desktop.launch_app" ||
+      step.kind === "desktop.launch_allowed_app"
+    ) {
       const appId = (step.appId || "").trim().toLowerCase();
       if (!appId || BLOCKED_APPS.has(appId) || !allowedApps.includes(appId)) {
         return {

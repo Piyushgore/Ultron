@@ -1,0 +1,26 @@
+{
+  "agentId": "mint-desktop-1",
+  "backendUrl": "https://your-ultron-app.vercel.app",
+  "agentToken": "REPLACE_WITH_ULTRON_AGENT_TOKEN",
+  "agentTokenPrevious": "",
+  "approvalSecret": "",
+  "idlePollMs": 25000,
+  "activePollMs": 2500,
+  "maxBackoffMs": 60000,
+  "requestTimeoutMs": 15000,
+  "leaseRenewIntervalMs": 15000,
+  "allowScreenshots": true,
+  "headlessBrowser": false,
+  "allowInsecureLocalDev": false,
+  "allowedApps": [
+    "firefox",
+    "chromium",
+    "vscode",
+    "code",
+    "libreoffice",
+    "file_manager",
+    "nemo",
+    "nautilus"
+  ],
+  "readOnlyAuthOrigins": []
+}

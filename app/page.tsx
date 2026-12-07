@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AgentStatusCard } from "@/components/AgentStatusCard";
 import { MeetingModeModal } from "@/components/MeetingModeModal";
 import { MessageRenderer } from "@/components/MessageRenderer";
 import { MorningBriefModal } from "@/components/MorningBriefModal";
@@ -885,6 +886,8 @@ export default function HomePage() {
             </p>
           )}
         </section>
+
+        <AgentStatusCard />
 
         <section className="mt-4 flex flex-1 flex-col rounded-3xl border border-white/10 bg-[#05050a]/90 p-3 sm:p-5">
           <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">

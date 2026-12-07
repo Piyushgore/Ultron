@@ -9,6 +9,7 @@
   },
   "include": [
     "lib/**/*.ts",
+    "agent/**/*.ts",
     "app/api/agent/**/*.ts",
     "app/api/computer/**/*.ts",
     "tests/**/*.ts"

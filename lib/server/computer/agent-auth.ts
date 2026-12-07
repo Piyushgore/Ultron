@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { getAgentConfig } from "@/lib/env";
+import { getComputerKeys } from "@/lib/server/computer/keys";
 
 const MAX_CLOCK_SKEW_MS = 60_000;
 const NONCE_TTL_SECONDS = 120;
@@ -7,6 +8,7 @@ const NONCE_TTL_SECONDS = 120;
 export interface AgentAuthConfigOverride {
   agentToken?: string | null;
   agentTokenPrevious?: string | null;
+  keyPrefix?: string;
 }
 
 export type NonceConsumeFn = (nonceKey: string, ttlSeconds: number) => Promise<boolean>;
@@ -157,8 +159,9 @@ export async function verifySignedAgentRequest(params: {
     return { ok: false, status: 401, code: "INVALID_AGENT_SIGNATURE" };
   }
 
+  const keys = getComputerKeys(params.override?.keyPrefix);
   const fresh = await params.consumeNonce(
-    `ultron:cu:nonce:${nonce}`,
+    keys.nonceKey(nonce),
     NONCE_TTL_SECONDS
   );
   if (!fresh) {
