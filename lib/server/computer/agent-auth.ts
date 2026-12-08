@@ -71,6 +71,44 @@ export function computeAgentRequestSignature(params: {
     .digest("hex");
 }
 
+export interface InvalidAgentTokenDiagnostics {
+  vercelEnv: string | null;
+  primaryConfigured: boolean;
+  previousConfigured: boolean;
+  bearerReceived: boolean;
+  configuredPrimaryLength: number;
+  incomingBearerLength: number;
+  primaryMatched: boolean;
+  previousMatched: boolean;
+  vercelGitCommitSha: string | null;
+}
+
+/**
+ * TEMPORARY diagnostic helper for INVALID_AGENT_TOKEN failures.
+ * Never includes secret values, headers, signatures, cookies, or request bodies.
+ */
+export function buildInvalidAgentTokenDiagnostics(params: {
+  primary: string | null | undefined;
+  previous: string | null | undefined;
+  bearer: string | null | undefined;
+}): InvalidAgentTokenDiagnostics {
+  const primary = params.primary ?? "";
+  const previous = params.previous ?? "";
+  const bearer = params.bearer ?? "";
+
+  return {
+    vercelEnv: process.env.VERCEL_ENV || null,
+    primaryConfigured: Boolean(primary),
+    previousConfigured: Boolean(previous),
+    bearerReceived: Boolean(bearer),
+    configuredPrimaryLength: primary ? primary.length : 0,
+    incomingBearerLength: bearer ? bearer.length : 0,
+    primaryMatched: Boolean(primary && bearer && timingSafeMatch(bearer, primary)),
+    previousMatched: Boolean(previous && bearer && timingSafeMatch(bearer, previous)),
+    vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+  };
+}
+
 export function verifyAgentProxyHeaders(
   request: Request,
   override?: AgentAuthConfigOverride & { nowMs?: number }
@@ -90,6 +128,10 @@ export function verifyAgentProxyHeaders(
   const bearer = extractBearerToken(request);
   const matchedToken = matchAgentBearerToken(bearer, override);
   if (!matchedToken) {
+    console.warn(
+      "[agent-auth-diag] INVALID_AGENT_TOKEN",
+      buildInvalidAgentTokenDiagnostics({ primary, previous, bearer })
+    );
     return { ok: false, status: 401, code: "INVALID_AGENT_TOKEN" };
   }
 

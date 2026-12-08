@@ -41,6 +41,7 @@ import { handleAgentReport } from "@/app/api/agent/report/route";
 import { handleAgentStop } from "@/app/api/agent/stop/route";
 import { handleComputerPropose } from "@/app/api/computer/propose/route";
 import {
+  buildInvalidAgentTokenDiagnostics,
   computeAgentRequestSignature,
   verifyAgentProxyHeaders,
   verifySignedAgentRequest,
@@ -1731,4 +1732,135 @@ test("Preview/Production Redis isolation: ULTRON_CU_KEY_PREFIX isolates queues/s
   // Shared monthly usage key accumulated commands from BOTH Preview and Production
   const usageVal = Number(sharedStore.getStr(budgetUsageKey()) || "0");
   assert.ok(usageVal > 0);
+});
+
+test("INVALID_AGENT_TOKEN diagnostic logging captures safe metadata and never exposes secrets", async () => {
+  const originalEnv = process.env.VERCEL_ENV;
+  const originalSha = process.env.VERCEL_GIT_COMMIT_SHA;
+  const originalWarn = console.warn;
+
+  const loggedCalls: unknown[][] = [];
+  console.warn = (...args: unknown[]) => {
+    loggedCalls.push(args);
+  };
+
+  try {
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_SHA = "abc123def456";
+
+    // 1. Direct helper checks across missing bearer, mismatched bearer, and previous-only mismatch
+    const missingBearerDiag = buildInvalidAgentTokenDiagnostics({
+      primary: "secret-primary-token-1234",
+      previous: "secret-previous-token-5678",
+      bearer: null,
+    });
+    assert.deepEqual(missingBearerDiag, {
+      vercelEnv: "preview",
+      primaryConfigured: true,
+      previousConfigured: true,
+      bearerReceived: false,
+      configuredPrimaryLength: "secret-primary-token-1234".length,
+      incomingBearerLength: 0,
+      primaryMatched: false,
+      previousMatched: false,
+      vercelGitCommitSha: "abc123def456",
+    });
+
+    const mismatchDiag = buildInvalidAgentTokenDiagnostics({
+      primary: "secret-primary-token-1234",
+      previous: null,
+      bearer: "wrong-incoming-token",
+    });
+    assert.deepEqual(mismatchDiag, {
+      vercelEnv: "preview",
+      primaryConfigured: true,
+      previousConfigured: false,
+      bearerReceived: true,
+      configuredPrimaryLength: "secret-primary-token-1234".length,
+      incomingBearerLength: "wrong-incoming-token".length,
+      primaryMatched: false,
+      previousMatched: false,
+      vercelGitCommitSha: "abc123def456",
+    });
+
+    // 2. End-to-end verifyAgentProxyHeaders + handleAgentPoll check
+    const secretPrimary = "primary-secret-value-xyz";
+    const secretPrevious = "previous-secret-value-uvw";
+    const wrongBearer = "wrong-bearer-value-999";
+    const bypassSecret = "vercel-bypass-secret-888";
+    const hmacSig = "hmac-sig-deadbeef";
+    const cookieVal = "session=super-secret-cookie";
+    const bodyPayload = JSON.stringify({ sensitiveBodyField: "do-not-log-me" });
+
+    const req = new Request("https://preview.example.com/api/agent/poll", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${wrongBearer}`,
+        "x-vercel-protection-bypass": bypassSecret,
+        "x-ultron-agent-sig": hmacSig,
+        "x-ultron-agent-ts": String(Date.now()),
+        "x-ultron-agent-nonce": "nonce-diag-1",
+        cookie: cookieVal,
+      },
+      body: bodyPayload,
+    });
+
+    const authResult = verifyAgentProxyHeaders(req, {
+      agentToken: secretPrimary,
+      agentTokenPrevious: secretPrevious,
+    });
+    assert.equal(authResult.ok, false);
+    assert.equal(authResult.status, 401);
+    assert.equal(authResult.code, "INVALID_AGENT_TOKEN");
+
+    assert.equal(loggedCalls.length, 1);
+    assert.equal(loggedCalls[0]?.[0], "[agent-auth-diag] INVALID_AGENT_TOKEN");
+    const serializedLog = JSON.stringify(loggedCalls[0]);
+
+    // Verify none of the sensitive values appear in the log
+    for (const forbidden of [
+      secretPrimary,
+      secretPrevious,
+      wrongBearer,
+      bypassSecret,
+      hmacSig,
+      cookieVal,
+      "do-not-log-me",
+      "Authorization",
+    ]) {
+      assert.equal(
+        serializedLog.includes(forbidden),
+        false,
+        `Log must not include ${forbidden}`
+      );
+    }
+
+    // Verify API response does not leak diagnostic info
+    const pollRes = await handleAgentPoll(
+      new Request("https://preview.example.com/api/agent/poll", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${wrongBearer}` },
+        body: "{}",
+      }),
+      {
+        redis: { set: async () => "OK" } as never,
+        authOverride: {
+          agentToken: secretPrimary,
+          agentTokenPrevious: secretPrevious,
+        },
+      }
+    );
+    assert.equal(pollRes.status, 401);
+    const pollJson = (await pollRes.json()) as Record<string, unknown>;
+    assert.deepEqual(pollJson, {
+      error: "Agent authentication failed.",
+      code: "INVALID_AGENT_TOKEN",
+    });
+  } finally {
+    console.warn = originalWarn;
+    if (originalEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalEnv;
+    if (originalSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = originalSha;
+  }
 });
