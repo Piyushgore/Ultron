@@ -4,7 +4,7 @@ import path from "node:path";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 const SENSITIVE_KEY_RE =
-  /(token|secret|password|passwd|passcode|cookie|authorization|signature|api[_-]?key|credential)/i;
+  /(token|secret|password|passwd|passcode|cookie|authorization|signature|api[_-]?key|credential|bypass)/i;
 
 export function redactSensitiveText(input: string): string {
   return input

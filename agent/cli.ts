@@ -129,6 +129,7 @@ async function main(): Promise<void> {
         backendUrl: cfg.backendUrl,
         token: cfg.agentToken,
         previousToken: cfg.agentTokenPrevious,
+        vercelBypassSecret: cfg.vercelBypassSecret,
         timeoutMs: cfg.requestTimeoutMs,
       });
       const cloudRes = await client.triggerCloudStop(reason);

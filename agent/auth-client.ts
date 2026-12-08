@@ -41,6 +41,7 @@ export class AgentHttpClient {
   private readonly backendUrl: string;
   private token: string;
   private readonly previousToken?: string;
+  private readonly vercelBypassSecret?: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly nowFn: () => number;
@@ -49,6 +50,7 @@ export class AgentHttpClient {
     backendUrl: string;
     token: string;
     previousToken?: string;
+    vercelBypassSecret?: string;
     timeoutMs?: number;
     fetchImpl?: typeof fetch;
     nowFn?: () => number;
@@ -56,6 +58,7 @@ export class AgentHttpClient {
     this.backendUrl = params.backendUrl.replace(/\/+$/, "");
     this.token = params.token;
     this.previousToken = params.previousToken;
+    this.vercelBypassSecret = params.vercelBypassSecret;
     this.timeoutMs = params.timeoutMs ?? 15_000;
     this.fetchImpl = params.fetchImpl || fetch;
     this.nowFn = params.nowFn || (() => Date.now());
@@ -90,6 +93,9 @@ export class AgentHttpClient {
           "x-ultron-timestamp": timestamp,
           "x-ultron-nonce": nonce,
           "x-ultron-signature": signature,
+          ...(this.vercelBypassSecret
+            ? { "x-vercel-protection-bypass": this.vercelBypassSecret }
+            : {}),
         },
         body: rawBody,
         signal: controller.signal,

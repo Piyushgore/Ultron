@@ -4,6 +4,7 @@
   "agentToken": "REPLACE_WITH_ULTRON_AGENT_TOKEN",
   "agentTokenPrevious": "",
   "approvalSecret": "",
+  "vercelBypassSecret": "",
   "idlePollMs": 25000,
   "activePollMs": 2500,
   "maxBackoffMs": 60000,

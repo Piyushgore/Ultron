@@ -139,6 +139,7 @@ export class UltronLocalAgent {
       backendUrl: config.backendUrl,
       token: config.agentToken,
       previousToken: config.agentTokenPrevious,
+      vercelBypassSecret: config.vercelBypassSecret,
       timeoutMs: config.requestTimeoutMs,
       fetchImpl: deps?.fetchImpl,
     });
