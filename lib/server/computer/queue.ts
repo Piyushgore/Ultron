@@ -940,6 +940,18 @@ export async function enqueueApprovedComputerTask(params: {
     throw new Error(`Failed to enqueue computer task: ${parsed.code}`);
   }
 
+  if (process.env.VERCEL_ENV === "preview") {
+    console.info("[queue-diag] enqueued", {
+      vercelEnv: process.env.VERCEL_ENV || null,
+      vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+      keyPrefix: keys.prefix,
+      taskId,
+      target: params.target,
+      riskTier: params.riskTier,
+      expiresAt,
+    });
+  }
+
   return {
     taskId,
     meta: {
@@ -1148,6 +1160,17 @@ export async function pollAndClaimNextTask(params: {
   }
 
   if (!shouldAttemptClaim) {
+    if (process.env.VERCEL_ENV === "preview") {
+      console.info("[queue-diag] poll_empty", {
+        vercelEnv: process.env.VERCEL_ENV || null,
+        vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+        keyPrefix: keys.prefix,
+        agentId: params.agentId,
+        headVal,
+        hasActiveVal: Boolean(activeVal),
+        sweepQueue: Boolean(params.sweepQueue),
+      });
+    }
     return {
       killSwitch: false,
       task: null,
@@ -1195,6 +1218,19 @@ export async function pollAndClaimNextTask(params: {
     leaseId?: string;
     ops?: number;
   };
+
+  if (process.env.VERCEL_ENV === "preview") {
+    console.info("[queue-diag] claim_result", {
+      vercelEnv: process.env.VERCEL_ENV || null,
+      vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+      keyPrefix: keys.prefix,
+      agentId: params.agentId,
+      claimStatus: claim.status,
+      taskId: claim.taskId || null,
+      headVal,
+      hasActiveVal: Boolean(activeVal),
+    });
+  }
 
   if (claim.status !== "CLAIMED") {
     if (
@@ -1276,6 +1312,16 @@ export async function pollAndClaimNextTask(params: {
     : null;
 
   if (!meta || !decrypted) {
+    if (process.env.VERCEL_ENV === "preview") {
+      console.warn("[queue-diag] claim_unreadable", {
+        vercelEnv: process.env.VERCEL_ENV || null,
+        vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+        keyPrefix: keys.prefix,
+        taskId: claim.taskId,
+        hasMeta: Boolean(meta),
+        hasCipherPayload: Boolean(cipherPayload),
+      });
+    }
     await failCorruptClaimedTask({
       taskId: claim.taskId,
       leaseId: claim.leaseId || leaseId,

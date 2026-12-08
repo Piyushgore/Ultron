@@ -2044,3 +2044,88 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("Preview queue diagnostics emit safe metadata for empty poll, enqueue, and claim without exposing secrets", async () => {
+  const originalEnv = process.env.VERCEL_ENV;
+  const originalSha = process.env.VERCEL_GIT_COMMIT_SHA;
+  const originalPrefix = process.env.ULTRON_CU_KEY_PREFIX;
+  const originalInfo = console.info;
+
+  const infoLogs: unknown[][] = [];
+  console.info = (...args: unknown[]) => {
+    infoLogs.push(args);
+  };
+
+  try {
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_SHA = "a778595";
+    process.env.ULTRON_CU_KEY_PREFIX = "ultron:cu:preview";
+
+    const now = Date.now();
+    const store = new Phase3MockRedisStore(() => now);
+    const redis = new UpstashComputerRedisClient({
+      url: "https://upstash.example",
+      token: "t",
+      fetchImpl: store.makeFetch(),
+    });
+    const approvalSecret = "preview-approval-secret-32-chars!!";
+    const vaultSecret = "preview-vault-secret-32-characters!";
+
+    // 1. Empty poll logs poll_empty with keyPrefix and commit SHA
+    const emptyPoll = await pollAndClaimNextTask({
+      agentId: "mint-desktop-1",
+      sweepQueue: true,
+      nowMs: now,
+      approvalSecret,
+      vaultSecret,
+      redis,
+    });
+    assert.equal(emptyPoll.task, null);
+
+    // 2. Enqueue logs [queue-diag] enqueued
+    const enqueued = await enqueueApprovedComputerTask({
+      summary: "Open Nautilus",
+      target: "desktop",
+      riskTier: "medium",
+      sensitivity: "public",
+      approvalScope: "standard",
+      steps: [{ index: 0, kind: "desktop.launch_allowed_app", appId: "nautilus" }],
+      nowMs: now + 100,
+      approvalSecret,
+      vaultSecret,
+      redis,
+    });
+
+    // 3. Claim poll logs [queue-diag] claim_result + [approval-diag] server_verify_ok
+    const claimed = await pollAndClaimNextTask({
+      agentId: "mint-desktop-1",
+      sweepQueue: true,
+      nowMs: now + 200,
+      approvalSecret,
+      vaultSecret,
+      redis,
+    });
+    assert.equal(claimed.task?.meta.taskId, enqueued.taskId);
+
+    const tags = infoLogs.map((entry) => entry[0]);
+    assert.equal(tags.includes("[queue-diag] poll_empty"), true);
+    assert.equal(tags.includes("[queue-diag] enqueued"), true);
+    assert.equal(tags.includes("[queue-diag] claim_result"), true);
+    assert.equal(tags.includes("[approval-diag] server_verify_ok"), true);
+
+    const serialized = JSON.stringify(infoLogs);
+    assert.equal(serialized.includes("ultron:cu:preview"), true);
+    assert.equal(serialized.includes("a778595"), true);
+    assert.equal(serialized.includes(approvalSecret), false);
+    assert.equal(serialized.includes(vaultSecret), false);
+    assert.equal(serialized.includes("Open Nautilus"), false);
+  } finally {
+    console.info = originalInfo;
+    if (originalEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalEnv;
+    if (originalSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = originalSha;
+    if (originalPrefix === undefined) delete process.env.ULTRON_CU_KEY_PREFIX;
+    else process.env.ULTRON_CU_KEY_PREFIX = originalPrefix;
+  }
+});
