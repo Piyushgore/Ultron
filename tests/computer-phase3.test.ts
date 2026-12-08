@@ -46,7 +46,10 @@ import {
   verifyAgentProxyHeaders,
   verifySignedAgentRequest,
 } from "@/lib/server/computer/agent-auth";
-import { issueProposalToken } from "@/lib/server/computer/approval";
+import {
+  buildApprovalDiagnostics,
+  issueProposalToken,
+} from "@/lib/server/computer/approval";
 import { getComputerKeys } from "@/lib/server/computer/keys";
 import {
   CLAIM_LUA_SCRIPT,
@@ -1863,4 +1866,181 @@ test("INVALID_AGENT_TOKEN diagnostic logging captures safe metadata and never ex
     if (originalSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
     else process.env.VERCEL_GIT_COMMIT_SHA = originalSha;
   }
+});
+
+test("Approval MAC signing, JSON/Redis transport, local verification, diagnostics safety, and execution gate", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ultron-approval-mac-"));
+  const sharedApprovalSecret = "preview-approval-secret-32-chars!!";
+  const wrongApprovalSecret = "wrong-approval-secret-32-chars!!!!";
+  const vaultSecret = "preview-vault-secret-32-characters!";
+  const now = Date.now();
+  const store = new Phase3MockRedisStore(() => now);
+  const redis = new UpstashComputerRedisClient({
+    url: "https://upstash.example",
+    token: "t",
+    fetchImpl: store.makeFetch(),
+  });
+
+  const baseConfig = loadAgentConfig({
+    overrides: {
+      stateDir: tmpDir,
+      backendUrl: "https://preview.example.com",
+      agentToken: AGENT_TOKEN,
+      approvalSecret: sharedApprovalSecret,
+      allowInsecureLocalDev: false,
+    },
+  });
+
+  // 1 & 7 & 8: Enqueue -> Redis -> JSON transport -> Poll & Claim -> Local verification agrees
+  const enqueued = await enqueueApprovedComputerTask({
+    summary: "Open Nautilus",
+    target: "desktop",
+    riskTier: "medium",
+    sensitivity: "public",
+    approvalScope: "standard",
+    steps: [{ index: 0, kind: "desktop.launch_allowed_app", appId: "nautilus" }],
+    nowMs: now,
+    approvalSecret: sharedApprovalSecret,
+    vaultSecret,
+    redis,
+  });
+
+  const claimed = await pollAndClaimNextTask({
+    agentId: "mint-desktop-1",
+    sweepQueue: true,
+    nowMs: now + 1000,
+    approvalSecret: sharedApprovalSecret,
+    vaultSecret,
+    redis,
+  });
+  assert.ok(claimed.task, "Server should claim and deliver the task");
+
+  // Simulate HTTP JSON serialization round-trip between Vercel route and AgentHttpClient
+  const transported = JSON.parse(JSON.stringify(claimed.task)) as typeof claimed.task;
+
+  const validLocal = await validateClaimedTaskLocally({
+    task: transported,
+    config: baseConfig,
+    nowMs: now + 1500,
+  });
+  assert.equal(validLocal.valid, true);
+
+  // 2: Wrong secret is rejected with APPROVAL_MAC_MISMATCH
+  const wrongSecretCfg = { ...baseConfig, approvalSecret: wrongApprovalSecret };
+  const wrongSecretRes = await validateClaimedTaskLocally({
+    task: transported,
+    config: wrongSecretCfg,
+    nowMs: now + 1500,
+  });
+  assert.equal(wrongSecretRes.valid, false);
+  assert.equal(wrongSecretRes.reason, "APPROVAL_MAC_MISMATCH");
+
+  // 3: Tampered approvalMac is rejected with APPROVAL_MAC_MISMATCH
+  const tamperedMacTask = structuredClone(transported);
+  tamperedMacTask.payload.approvalMac = "0".repeat(64);
+  const tamperedMacRes = await validateClaimedTaskLocally({
+    task: tamperedMacTask,
+    config: baseConfig,
+    nowMs: now + 1500,
+  });
+  assert.equal(tamperedMacRes.valid, false);
+  assert.equal(tamperedMacRes.reason, "APPROVAL_MAC_MISMATCH");
+
+  // 4: Modified taskId is rejected
+  const tamperedIdTask = structuredClone(transported);
+  tamperedIdTask.meta.taskId = `${tamperedIdTask.meta.taskId}-tampered`;
+  const tamperedIdRes = await validateClaimedTaskLocally({
+    task: tamperedIdTask,
+    config: baseConfig,
+    nowMs: now + 1500,
+  });
+  assert.equal(tamperedIdRes.valid, false);
+  assert.equal(tamperedIdRes.reason, "APPROVAL_HASH_MISMATCH");
+
+  // 5: Modified approvalHash is rejected
+  const tamperedHashTask = structuredClone(transported);
+  tamperedHashTask.meta.approvalHash = "f".repeat(64);
+  const tamperedHashRes = await validateClaimedTaskLocally({
+    task: tamperedHashTask,
+    config: baseConfig,
+    nowMs: now + 1500,
+  });
+  assert.equal(tamperedHashRes.valid, false);
+  assert.equal(tamperedHashRes.reason, "APPROVAL_HASH_MISMATCH");
+
+  // 6: Modified expiry is rejected
+  const tamperedExpiryTask = structuredClone(transported);
+  tamperedExpiryTask.meta.expiresAt = tamperedExpiryTask.meta.expiresAt + 1000;
+  const tamperedExpiryRes = await validateClaimedTaskLocally({
+    task: tamperedExpiryTask,
+    config: baseConfig,
+    nowMs: now + 1500,
+  });
+  assert.equal(tamperedExpiryRes.valid, false);
+  assert.equal(tamperedExpiryRes.reason, "APPROVAL_HASH_MISMATCH");
+
+  // Diagnostics helper produces safe fingerprints and never leaks raw secrets or full MACs
+  const serverDiag = buildApprovalDiagnostics({
+    meta: transported.meta,
+    steps: transported.payload.steps,
+    approvalMac: transported.payload.approvalMac,
+    approvalSecret: sharedApprovalSecret,
+    secretSource: "env_var",
+    nowMs: now + 1500,
+  });
+  const localMismatchDiag = buildApprovalDiagnostics({
+    meta: transported.meta,
+    steps: transported.payload.steps,
+    approvalMac: transported.payload.approvalMac,
+    approvalSecret: wrongApprovalSecret,
+    secretSource: "config_file",
+    nowMs: now + 1500,
+  });
+  assert.equal(serverDiag.valid, true);
+  assert.equal(localMismatchDiag.valid, false);
+  assert.equal(localMismatchDiag.reason, "APPROVAL_MAC_MISMATCH");
+  assert.notEqual(serverDiag.keyFingerprint, localMismatchDiag.keyFingerprint);
+  const diagJson = JSON.stringify({ serverDiag, localMismatchDiag });
+  for (const forbidden of [
+    sharedApprovalSecret,
+    wrongApprovalSecret,
+    transported.payload.approvalMac,
+    transported.meta.approvalHash,
+    vaultSecret,
+  ]) {
+    assert.equal(diagJson.includes(forbidden), false, `Diag must not expose ${forbidden}`);
+  }
+
+  // 9: Invalid approval never reaches desktop execution
+  let desktopInvoked = false;
+  const fakeDesktop = {
+    executeStep: async () => {
+      desktopInvoked = true;
+      return { ok: true };
+    },
+  } as unknown as DesktopEngine;
+  const fakeBrowser = {
+    close: async () => undefined,
+  } as unknown as BrowserEngine;
+  const fakeClient = {
+    renewLease: async () => ({ status: 200, data: { ok: true } }),
+    reportProgress: async () => ({ status: 200, data: { ok: true } }),
+  } as unknown as AgentHttpClient;
+
+  const executor = new TaskExecutor({
+    config: wrongSecretCfg,
+    client: fakeClient,
+    browser: fakeBrowser,
+    desktop: fakeDesktop,
+    stopLatch: new LocalStopLatch(path.join(tmpDir, "stop-state.json")),
+    logger: new AgentLogger({ logFilePath: path.join(tmpDir, "agent.log") }),
+  });
+
+  const summary = await executor.executeTask(transported);
+  assert.equal(summary.finalStatus, "failed");
+  assert.equal(summary.abortCode, "APPROVAL_MAC_MISMATCH");
+  assert.equal(desktopInvoked, false);
+  assert.equal(enqueued.taskId, transported.meta.taskId);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

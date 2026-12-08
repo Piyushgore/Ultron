@@ -1,3 +1,4 @@
+import { buildApprovalDiagnostics } from "@/lib/server/computer/approval";
 import type { DnsLookupFn } from "@/lib/server/computer/policy";
 import type {
   ComputerStepOutcome,
@@ -82,6 +83,21 @@ export class TaskExecutor {
         taskId,
         abortCode,
       });
+      if (
+        abortCode === "APPROVAL_MAC_MISMATCH" ||
+        abortCode === "APPROVAL_HASH_MISMATCH" ||
+        abortCode === "APPROVAL_EXPIRED" ||
+        abortCode === "APPROVAL_SECRET_UNCONFIGURED"
+      ) {
+        const diag = buildApprovalDiagnostics({
+          meta: task.meta,
+          steps: task.payload?.steps || [],
+          approvalMac: task.payload?.approvalMac || "",
+          approvalSecret: this.config.approvalSecret ?? null,
+          secretSource: this.config.approvalSecretSource || "config_file",
+        });
+        this.logger.warn("[approval-diag] local_verify_failed", { ...diag });
+      }
       await this.safeReport({
         taskId,
         leaseId,

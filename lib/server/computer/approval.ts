@@ -210,6 +210,125 @@ export function verifyApprovalIntegrity(params: {
   return { valid: true };
 }
 
+export interface ApprovalVerificationDiagnostics {
+  vercelEnv: string | null;
+  vercelGitCommitSha: string | null;
+  taskId: string;
+  keySource: string;
+  keyConfigured: boolean;
+  keyLength: number;
+  keyFingerprint: string | null;
+  approvalHashPrefix: string;
+  receivedMacPrefix: string;
+  expectedMacPrefix: string | null;
+  receivedMacLength: number;
+  expectedMacLength: number;
+  expiresAt: number;
+  canonicalPayloadBytes: number;
+  hashMatched: boolean;
+  macMatched: boolean;
+  valid: boolean;
+  reason: string | null;
+}
+
+function shortSha256Prefix(value: string, len = 12): string {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex").slice(0, len);
+}
+
+/**
+ * TEMPORARY safe diagnostic helper for APPROVAL_MAC_MISMATCH investigation.
+ * Never includes raw secrets, full MACs, or full approval payloads.
+ */
+export function buildApprovalDiagnostics(params: {
+  meta: Pick<
+    ComputerTaskMeta,
+    "taskId" | "riskTier" | "sensitivity" | "target" | "expiresAt" | "approvalHash"
+  >;
+  steps: ComputerStep[];
+  approvalMac: string;
+  approvalSecret?: string | null;
+  secretSource?: string;
+  nowMs?: number;
+}): ApprovalVerificationDiagnostics {
+  const now = params.nowMs ?? Date.now();
+  const rawSecret =
+    params.approvalSecret !== undefined
+      ? params.approvalSecret
+      : getAgentConfig().approvalSecret;
+  const trimmedSecret = typeof rawSecret === "string" ? rawSecret.trim() : "";
+
+  let validSecret: string | null = null;
+  let secretErrReason: string | null = null;
+  try {
+    validSecret = requireDedicatedApprovalSecret(params.approvalSecret);
+  } catch {
+    secretErrReason = "APPROVAL_SECRET_UNCONFIGURED";
+  }
+
+  const reconstructed = buildCanonicalApprovalPayload({
+    taskId: params.meta.taskId,
+    riskTier: params.meta.riskTier,
+    sensitivity: params.meta.sensitivity,
+    target: params.meta.target,
+    expiresAt: params.meta.expiresAt,
+    steps: params.steps,
+  });
+  const canonical = canonicalizeJson(reconstructed);
+  const actualHash = crypto
+    .createHash("sha256")
+    .update(canonical, "utf8")
+    .digest("hex");
+  const hashMatched = timingSafeEqualHex(actualHash, params.meta.approvalHash);
+
+  let expectedMac: string | null = null;
+  let macMatched = false;
+  if (validSecret) {
+    const macInput = `${params.meta.taskId}:${actualHash}:${params.meta.expiresAt}`;
+    expectedMac = crypto
+      .createHmac("sha256", validSecret)
+      .update(macInput, "utf8")
+      .digest("hex");
+    macMatched = timingSafeEqualHex(expectedMac, params.approvalMac);
+  }
+
+  let reason: string | null = null;
+  let valid = false;
+  if (now > params.meta.expiresAt) {
+    reason = "APPROVAL_EXPIRED";
+  } else if (secretErrReason) {
+    reason = secretErrReason;
+  } else if (!hashMatched) {
+    reason = "APPROVAL_HASH_MISMATCH";
+  } else if (!macMatched) {
+    reason = "APPROVAL_MAC_MISMATCH";
+  } else {
+    valid = true;
+  }
+
+  return {
+    vercelEnv: process.env.VERCEL_ENV || null,
+    vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+    taskId: params.meta.taskId,
+    keySource: params.secretSource || (params.approvalSecret !== undefined ? "override" : "env_var"),
+    keyConfigured: Boolean(trimmedSecret),
+    keyLength: trimmedSecret.length,
+    keyFingerprint: trimmedSecret ? shortSha256Prefix(trimmedSecret) : null,
+    approvalHashPrefix: actualHash.slice(0, 12),
+    receivedMacPrefix:
+      typeof params.approvalMac === "string" ? params.approvalMac.slice(0, 12) : "",
+    expectedMacPrefix: expectedMac ? expectedMac.slice(0, 12) : null,
+    receivedMacLength:
+      typeof params.approvalMac === "string" ? params.approvalMac.length : 0,
+    expectedMacLength: expectedMac ? expectedMac.length : 0,
+    expiresAt: params.meta.expiresAt,
+    canonicalPayloadBytes: Buffer.byteLength(canonical, "utf8"),
+    hashMatched,
+    macMatched,
+    valid,
+    reason,
+  };
+}
+
 interface SignedProposalEnvelope extends PendingProposalTokenClaims {
   mac: string;
 }

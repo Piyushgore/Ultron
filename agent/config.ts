@@ -11,6 +11,7 @@ export interface LocalAgentConfig {
   agentToken: string;
   agentTokenPrevious?: string;
   approvalSecret?: string;
+  approvalSecretSource?: "override" | "env_var" | "config_file" | "unset";
   vercelBypassSecret?: string;
   stateDir: string;
   browserProfileDir: string;
@@ -36,6 +37,7 @@ interface RawConfigFile {
   agentToken?: string;
   agentTokenPrevious?: string;
   approvalSecret?: string;
+  approvalSecretSource?: "override" | "env_var" | "config_file" | "unset";
   vercelBypassSecret?: string;
   browserProfileDir?: string;
   idlePollMs?: number;
@@ -145,6 +147,14 @@ export function loadAgentConfig(options?: {
       (process.env.ULTRON_AGENT_APPROVAL_SECRET?.trim() ||
         fileCfg.approvalSecret?.trim() ||
         undefined),
+    approvalSecretSource:
+      options?.overrides?.approvalSecret !== undefined
+        ? "override"
+        : process.env.ULTRON_AGENT_APPROVAL_SECRET?.trim()
+          ? "env_var"
+          : fileCfg.approvalSecret?.trim()
+            ? "config_file"
+            : "unset",
     vercelBypassSecret:
       options?.overrides?.vercelBypassSecret ??
       (process.env.ULTRON_VERCEL_BYPASS_SECRET?.trim() ||

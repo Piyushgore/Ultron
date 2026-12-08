@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { getVaultSecret } from "@/lib/env";
 import { getComputerKeys } from "@/lib/server/computer/keys";
 import {
+  buildApprovalDiagnostics,
   buildCanonicalApprovalPayload,
   signApprovalPayload,
   verifyApprovalIntegrity,
@@ -1297,6 +1298,22 @@ export async function pollAndClaimNextTask(params: {
     approvalSecret: params.approvalSecret,
     nowMs: now,
   });
+
+  if (process.env.VERCEL_ENV === "preview" || !integrity.valid) {
+    const diag = buildApprovalDiagnostics({
+      meta,
+      steps: decrypted.steps,
+      approvalMac: decrypted.approvalMac,
+      approvalSecret: params.approvalSecret,
+      secretSource: params.approvalSecret !== undefined ? "override" : "env_var",
+      nowMs: now,
+    });
+    if (integrity.valid) {
+      console.info("[approval-diag] server_verify_ok", diag);
+    } else {
+      console.warn("[approval-diag] server_verify_failed", diag);
+    }
+  }
 
   if (!integrity.valid) {
     await failCorruptClaimedTask({
