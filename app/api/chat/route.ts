@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
+import {
+  buildDefaultCapabilitySnapshot,
+  deriveComputerCapability,
+  isCinematicIntroRequest,
+  mentionsComputerControl,
+  type UltronCapabilitySnapshot,
+} from "@/lib/server/ai/identity-protocol";
 import { readCommsVault } from "@/lib/server/comms-vault";
 import { issueProposalToken } from "@/lib/server/computer/approval";
+import { getComputerSystemStatus } from "@/lib/server/computer/queue";
 import { generateUltronChatReply } from "@/lib/server/gemini";
 import {
   fetchRecentGmailMessages,
@@ -42,7 +50,16 @@ function mentionsScheduleOrCalendar(message: string): boolean {
   );
 }
 
-export async function POST(request: Request) {
+export async function handleChatPost(
+  request: Request,
+  deps?: {
+    capabilitiesOverride?: UltronCapabilitySnapshot;
+    getComputerStatus?: typeof getComputerSystemStatus;
+    generateReply?: typeof generateUltronChatReply;
+    getGoogleAuth?: typeof getValidGoogleAccessToken;
+    readVaultComms?: typeof readCommsVault;
+  }
+) {
   try {
     const body = await request.json();
     const message = String(body?.message || "").trim();
@@ -59,11 +76,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const [fileMemories, googleAuth, vaultComms] = await Promise.all([
-      hasClientMemories ? Promise.resolve(null) : readMemoriesFromFile(),
-      getValidGoogleAccessToken(),
-      readCommsVault(),
-    ]);
+    const needLiveComputerCheck =
+      !deps?.capabilitiesOverride &&
+      (mentionsComputerControl(message) || isCinematicIntroRequest(message));
+
+    const [fileMemories, googleAuth, vaultComms, computerStatusRes] =
+      await Promise.all([
+        hasClientMemories ? Promise.resolve(null) : readMemoriesFromFile(),
+        (deps?.getGoogleAuth || getValidGoogleAccessToken)(),
+        (deps?.readVaultComms || readCommsVault)(),
+        needLiveComputerCheck
+          ? (deps?.getComputerStatus || getComputerSystemStatus)().catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
     const baseMemories = hasClientMemories
       ? clientMemories
@@ -133,12 +158,47 @@ export async function POST(request: Request) {
 
     const recentComms = [...gmailMessages, ...vaultComms].slice(0, 10);
 
-    const result = await generateUltronChatReply({
+    const hasCalendarWrite = Boolean(
+      session?.scopes?.includes(GOOGLE_CALENDAR_WRITE_SCOPE)
+    );
+    const hasGmailAccess = Boolean(
+      session?.scopes &&
+        GOOGLE_GMAIL_SCOPES.every((s) => session.scopes.includes(s))
+    );
+
+    const capabilities: UltronCapabilitySnapshot =
+      deps?.capabilitiesOverride ||
+      buildDefaultCapabilitySnapshot({
+        computerAgent: computerStatusRes
+          ? deriveComputerCapability({
+              killSwitch: computerStatusRes.killSwitch,
+              heartbeat: computerStatusRes.heartbeat,
+            })
+          : {
+              connected: false,
+              desktopAvailable: false,
+              browserAvailable: false,
+              emergencyStopActive: false,
+              reason: needLiveComputerCheck
+                ? "agent_unavailable"
+                : "status_unchecked",
+            },
+        integrations: {
+          googleCalendarConnected: Boolean(accessToken),
+          calendarWriteEnabled: hasCalendarWrite,
+          gmailConnected: hasGmailAccess,
+          commsAvailable: vaultComms.length > 0 || hasGmailAccess,
+        },
+      });
+
+    const generateFn = deps?.generateReply || generateUltronChatReply;
+    const result = await generateFn({
       message,
       history,
       memories: activeMemories,
       calendarEvents,
       recentComms,
+      capabilities,
     });
 
     const now = new Date().toISOString();
@@ -192,7 +252,7 @@ export async function POST(request: Request) {
     }
 
     let computerProposal: ComputerProposal | null = null;
-    if (result.computerProposal) {
+    if (result.computerProposal && capabilities.computerAgent.connected) {
       let proposalToken: string | undefined;
       let proposalExpiresAt: number | undefined;
       try {
@@ -230,4 +290,8 @@ export async function POST(request: Request) {
       error instanceof Error ? error.message : "Failed to process chat.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
+}
+
+export async function POST(request: Request) {
+  return handleChatPost(request);
 }

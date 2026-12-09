@@ -5,6 +5,14 @@ import {
   callGeminiAudioTranscription,
   callGeminiSearchGrounded,
 } from "@/lib/server/ai/gemini-provider";
+import {
+  COMPUTER_UNAVAILABLE_RESPONSE,
+  type ConversationIntent,
+  type UltronCapabilitySnapshot,
+  buildIdentityProtocolSection,
+  classifyConversationIntent,
+  mentionsComputerControl,
+} from "@/lib/server/ai/identity-protocol";
 import { routeStructuredTask, routeTextTask } from "@/lib/server/ai/router";
 import {
   GEMINI_BULK_MEMORIES_SCHEMA,
@@ -81,15 +89,21 @@ function formatMemoriesForPrompt(memories: MemoryItem[]): {
   return { rulesBlock, contextBlock };
 }
 
-export function buildUltronSystemInstruction(memories: MemoryItem[]): string {
+export function buildUltronSystemInstruction(
+  memories: MemoryItem[],
+  options?: {
+    capabilities?: UltronCapabilitySnapshot;
+    intent?: ConversationIntent;
+    now?: Date;
+  }
+): string {
   const { rulesBlock, contextBlock } = formatMemoriesForPrompt(memories);
-  return `You are ULTRON, Piyush's personal AI assistant.
-
-PERSONALITY & VOICE:
-- Confident, razor-sharp, slightly dramatic, witty, intensely loyal to Piyush.
-- Address Piyush as "Sir" (or "Boss" if he uses it).
-- Keep replies crisp, short, and punchy unless Piyush explicitly asks for deep detail or code.
-- Speak English, Hinglish, or Marathi seamlessly to match whichever language Piyush uses.
+  const identityBlock = buildIdentityProtocolSection({
+    capabilities: options?.capabilities,
+    intent: options?.intent,
+    now: options?.now,
+  });
+  return `${identityBlock}
 
 USER CONTEXT:
 - Name: Piyush
@@ -117,6 +131,8 @@ export async function generateUltronChatReply(params: {
   memories: MemoryItem[];
   calendarEvents?: CalendarEventItem[];
   recentComms?: CommsItem[];
+  capabilities?: UltronCapabilitySnapshot;
+  taskRunner?: typeof routeStructuredTask;
 }): Promise<{
   reply: string;
   spokenReply: string;
@@ -126,6 +142,22 @@ export async function generateUltronChatReply(params: {
   callProposal: Omit<CallProposal, "status"> | null;
   computerProposal: Omit<ComputerProposal, "status"> | null;
 }> {
+  const intent = classifyConversationIntent(params.message);
+  const computerDisconnected =
+    params.capabilities !== undefined && !params.capabilities.computerAgent.connected;
+
+  if (computerDisconnected && mentionsComputerControl(params.message)) {
+    return {
+      reply: COMPUTER_UNAVAILABLE_RESPONSE,
+      spokenReply: COMPUTER_UNAVAILABLE_RESPONSE,
+      memoriesToSave: [],
+      calendarProposal: null,
+      commsProposal: null,
+      callProposal: null,
+      computerProposal: null,
+    };
+  }
+
   const calendarContext =
     params.calendarEvents && params.calendarEvents.length > 0
       ? `\n\nTODAY'S GOOGLE CALENDAR EVENTS:\n${params.calendarEvents
@@ -148,19 +180,27 @@ export async function generateUltronChatReply(params: {
           .join("\n")}`
       : "";
 
+  const computerTaskInstruction = computerDisconnected
+    ? `6. Computer control (desktop and browser) is currently DISCONNECTED/UNAVAILABLE. NEVER populate computerProposal (always set computerProposal to null) and never claim a desktop or browser task was executed.`
+    : `6. If Sir asks to control the dedicated Chromium browser (open a public HTTPS website, read/summarize a page) or launch a whitelisted desktop GUI app (only "code", "libreoffice", "nautilus"), populate computerProposal with structured allowlisted steps and postconditions for approval (NEVER propose terminal apps, shell commands, or restricted banking/auth domains); otherwise set computerProposal to null.`;
+
   const systemInstruction =
-    buildUltronSystemInstruction(params.memories) +
+    buildUltronSystemInstruction(params.memories, {
+      capabilities: params.capabilities,
+      intent,
+    }) +
     `\n\nTASK INSTRUCTIONS:
-1. Respond to Boss naturally in character.
+1. Respond to the user naturally in character according to the ULTRON Identity & Personality Protocol.
 2. Extract ONLY genuinely new, durable personal facts, goals, SYBSc CS subjects, fitness/diet targets, EMPOWERLIFE4U tasks, people, or reminders into memoriesToSave (do not duplicate existing memories).
 3. If Sir asks to schedule a meeting/event/reminder on Google Calendar (e.g. "meeting kal 4 baje set karo"), populate calendarProposal with ISO-8601 timestamps in +05:30 offset (default 1 hour duration if unspecified) and confirm the proposed slot for approval; otherwise set calendarProposal to null.
 4. If Sir asks to reply to or send an email/message (Gmail, WhatsApp, Telegram, SMS, Instagram, Facebook), populate commsProposal with channel, recipient ("to"), optional subject/threadId/commsItemId from RECENT INBOUND MESSAGES, and the exact message body for approval before sending; otherwise set commsProposal to null.
 5. If Sir asks to place a phone call to someone and deliver a message (e.g. "call mom and tell her to make my tiffin"), populate callProposal with toName, toPhone (look up phone number from ACTIVE MEMORIES if stored, otherwise empty string ""), objective (clear instruction of what to tell/ask on the call), and language (DEFAULT to "Marathi" unless Sir explicitly requests Hindi, English, or another language); otherwise set callProposal to null.
-6. If Sir asks to control the dedicated Chromium browser (open a public HTTPS website, read/summarize a page) or launch a whitelisted desktop GUI app (only "code", "libreoffice", "nautilus"), populate computerProposal with structured allowlisted steps and postconditions for approval (NEVER propose terminal apps, shell commands, or restricted banking/auth domains); otherwise set computerProposal to null.`;
+${computerTaskInstruction}`;
 
   const useFastModel = !isComplexPrompt(params.message);
+  const runner = params.taskRunner || routeStructuredTask;
 
-  const result = await routeStructuredTask({
+  const result = await runner({
     taskName: "chat_reply",
     prompt: params.message + calendarContext + commsContext,
     systemInstruction,
@@ -170,6 +210,15 @@ export async function generateUltronChatReply(params: {
     validator: validateChatReplyPayload,
     preferFast: useFastModel,
   });
+
+  if (computerDisconnected && result.data.computerProposal) {
+    return {
+      ...result.data,
+      reply: COMPUTER_UNAVAILABLE_RESPONSE,
+      spokenReply: COMPUTER_UNAVAILABLE_RESPONSE,
+      computerProposal: null,
+    };
+  }
 
   return result.data;
 }
