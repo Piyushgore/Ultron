@@ -1,0 +1,366 @@
+"use client";
+
+import {
+  Mic,
+  MicOff,
+  Radio,
+  Send,
+  Settings2,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+import type { VoiceEngineSnapshot, VoiceSettings } from "@/lib/client/voice/types";
+
+export function VoiceStatusBar(props: {
+  snapshot: VoiceEngineSnapshot;
+  reducedMotion: boolean;
+  onStartContinuous: () => void;
+  onEndConversation: () => void;
+  onStopSpeaking: () => void;
+  onUpdateSettings: (patch: Partial<VoiceSettings>) => void;
+}) {
+  const {
+    snapshot,
+    reducedMotion,
+    onStartContinuous,
+    onEndConversation,
+    onStopSpeaking,
+    onUpdateSettings,
+  } = props;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const isListening = snapshot.state === "LISTENING";
+  const isSpeaking = snapshot.state === "SPEAKING";
+  const isProcessing = snapshot.state === "PROCESSING";
+  const isRequesting = snapshot.state === "REQUESTING_PERMISSION";
+
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateSettings({ speechEnabled: !snapshot.settings.speechEnabled })
+          }
+          disabled={!snapshot.capabilities.synthesisSupported}
+          title={
+            snapshot.capabilities.synthesisSupported
+              ? "Toggle browser speech output"
+              : "Browser speechSynthesis is unavailable"
+          }
+          className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-mono transition cursor-pointer disabled:opacity-40 ${
+            !snapshot.settings.speechEnabled
+              ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
+              : "border-[#00e5ff]/35 bg-[#00e5ff]/10 text-[#00e5ff]"
+          }`}
+        >
+          {snapshot.settings.speechEnabled ? (
+            <Volume2 className="h-3.5 w-3.5" />
+          ) : (
+            <VolumeX className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {snapshot.settings.speechEnabled ? "Voice Output ON" : "Voice Output OFF"}
+          </span>
+        </button>
+
+        {!snapshot.continuousActive ? (
+          <button
+            type="button"
+            onClick={onStartContinuous}
+            disabled={!snapshot.capabilities.recognitionSupported || isRequesting}
+            title={
+              snapshot.capabilities.recognitionSupported
+                ? "Start explicit continuous voice conversation"
+                : "SpeechRecognition is not supported in this browser; text chat works normally"
+            }
+            className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs font-mono text-zinc-300 hover:border-[#00e5ff]/45 hover:text-white transition cursor-pointer disabled:opacity-40"
+          >
+            <Radio className="h-3.5 w-3.5 text-[#00e5ff]" />
+            <span>Continuous Voice</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onEndConversation}
+            className="flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-rose-500/20 px-3.5 py-1.5 text-xs font-mono font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+          >
+            <MicOff className="h-3.5 w-3.5" />
+            <span>End Conversation</span>
+          </button>
+        )}
+
+        {isSpeaking && (
+          <button
+            type="button"
+            onClick={onStopSpeaking}
+            className="flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-400/15 px-3 py-1.5 text-xs font-mono text-amber-200 hover:bg-amber-400/25 cursor-pointer"
+          >
+            <Square className="h-3 w-3 fill-current" />
+            <span>Stop Speaking</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setSettingsOpen((v) => !v)}
+          aria-expanded={settingsOpen}
+          aria-label="Voice Settings"
+          className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs font-mono text-zinc-300 hover:text-white cursor-pointer"
+        >
+          <Settings2 className="h-3.5 w-3.5" />
+          <span>Voice Settings</span>
+        </button>
+      </div>
+
+      {/* Active state / microphone indicator */}
+      {(snapshot.continuousActive ||
+        isListening ||
+        isSpeaking ||
+        isProcessing ||
+        isRequesting ||
+        snapshot.error ||
+        !snapshot.capabilities.recognitionSupported) && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-center font-mono text-[11px]">
+          {isListening && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#ff3046]/50 bg-[#ff3046]/15 px-2.5 py-0.5 text-rose-200">
+              <span
+                className={`h-2 w-2 rounded-full bg-[#ff3046] ${
+                  reducedMotion ? "" : "animate-pulse"
+                }`}
+              />
+              MIC ACTIVE &bull;{" "}
+              {snapshot.continuousActive ? "CONTINUOUS LISTENING" : "PUSH-TO-TALK"}
+            </span>
+          )}
+          {isRequesting && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2.5 py-0.5 text-[#00e5ff]">
+              Requesting microphone permission...
+            </span>
+          )}
+          {isProcessing && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2.5 py-0.5 text-[#00e5ff]">
+              Processing voice instruction...
+            </span>
+          )}
+          {isSpeaking && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 text-emerald-300">
+              ULTRON Speaking (browser voice)
+            </span>
+          )}
+          {!snapshot.capabilities.recognitionSupported && (
+            <span className="text-zinc-400">
+              Browser speech recognition unavailable — text chat fully operational.
+            </span>
+          )}
+          {snapshot.error && (
+            <span className="text-amber-300">{snapshot.error}</span>
+          )}
+        </div>
+      )}
+
+      {/* Voice Settings Panel */}
+      {settingsOpen && (
+        <div className="mx-auto max-w-xl rounded-2xl border border-white/15 bg-black/80 p-3.5 text-xs font-mono text-zinc-300">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <span className="font-semibold text-white">
+              Browser Voice Settings (₹0 Web Speech)
+            </span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(false)}
+              aria-label="Close voice settings"
+              className="text-zinc-400 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-zinc-400">Browser Voice</span>
+              <select
+                value={snapshot.settings.voiceURI || ""}
+                onChange={(e) =>
+                  onUpdateSettings({ voiceURI: e.target.value || null })
+                }
+                disabled={!snapshot.capabilities.synthesisSupported}
+                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+              >
+                <option value="">Auto (Calm English)</option>
+                {snapshot.voices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-zinc-400">
+                Speech Rate ({snapshot.settings.rate.toFixed(2)}x)
+              </span>
+              <input
+                type="range"
+                min="0.7"
+                max="1.3"
+                step="0.05"
+                value={snapshot.settings.rate}
+                onChange={(e) =>
+                  onUpdateSettings({ rate: Number(e.target.value) })
+                }
+                className="accent-[#00e5ff]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-zinc-400">
+                Volume ({Math.round(snapshot.settings.volume * 100)}%)
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={snapshot.settings.volume}
+                onChange={(e) =>
+                  onUpdateSettings({ volume: Number(e.target.value) })
+                }
+                className="accent-[#00e5ff]"
+              />
+            </label>
+
+            <label className="flex items-center gap-2 pt-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={snapshot.settings.interruptOnSpeech}
+                onChange={(e) =>
+                  onUpdateSettings({ interruptOnSpeech: e.target.checked })
+                }
+                className="accent-[#00e5ff]"
+              />
+              <span className="text-[11px] text-zinc-300">
+                Allow barge-in interruption (best-effort)
+              </span>
+            </label>
+          </div>
+
+          <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
+            Privacy notice: Browser SpeechRecognition may process audio via your
+            browser vendor&apos;s speech service and require internet access. ULTRON
+            never records, stores, or uploads raw microphone audio to ULTRON servers.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PushToTalkComposerControls(props: {
+  snapshot: VoiceEngineSnapshot;
+  isBusy: boolean;
+  onStartPtt: () => void;
+  onStopPtt: () => void;
+  onCancelPtt: () => void;
+  onDraftChange: (text: string) => void;
+  onSubmitDraft: () => void;
+}) {
+  const {
+    snapshot,
+    isBusy,
+    onStartPtt,
+    onStopPtt,
+    onCancelPtt,
+    onDraftChange,
+    onSubmitDraft,
+  } = props;
+
+  const isPttListening =
+    snapshot.state === "LISTENING" && !snapshot.continuousActive;
+  const hasDraft =
+    !snapshot.continuousActive &&
+    (Boolean(snapshot.draftTranscript) || Boolean(snapshot.interimTranscript));
+
+  return (
+    <div className="space-y-2">
+      {hasDraft && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#00e5ff]/30 bg-[#00e5ff]/5 px-3 py-2 text-xs font-mono">
+          <span className="text-[10px] uppercase text-[#00e5ff]">
+            {isPttListening ? "Listening:" : "Captured:"}
+          </span>
+          {isPttListening ? (
+            <span className="flex-1 text-zinc-200">
+              {snapshot.draftTranscript}{" "}
+              <span className="text-zinc-400 italic">
+                {snapshot.interimTranscript}
+              </span>
+            </span>
+          ) : (
+            <input
+              type="text"
+              value={snapshot.draftTranscript}
+              onChange={(e) => onDraftChange(e.target.value)}
+              aria-label="Edit recognized voice instruction"
+              className="flex-1 min-w-[160px] rounded border border-white/15 bg-black/60 px-2 py-1 text-xs text-white focus:outline-none"
+            />
+          )}
+          <button
+            type="button"
+            onClick={onCancelPtt}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/10 cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+            <span>Cancel</span>
+          </button>
+          {!isPttListening && snapshot.draftTranscript.trim() && (
+            <button
+              type="button"
+              onClick={onSubmitDraft}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#00e5ff]/20 border border-[#00e5ff]/40 px-2.5 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/30 disabled:opacity-40 cursor-pointer"
+            >
+              <Send className="h-3 w-3" />
+              <span>Submit Voice</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="flex items-center">
+        <button
+          type="button"
+          onClick={isPttListening ? onStopPtt : onStartPtt}
+          disabled={!snapshot.capabilities.recognitionSupported || isBusy}
+          aria-label={isPttListening ? "Stop Push-to-Talk" : "Start Push-to-Talk"}
+          title={
+            !snapshot.capabilities.recognitionSupported
+              ? "Speech recognition unsupported in this browser"
+              : isPttListening
+                ? "Stop listening"
+                : "Push-to-Talk microphone"
+          }
+          className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-mono transition cursor-pointer disabled:opacity-40 ${
+            isPttListening
+              ? "border-[#ff3046] bg-[#ff3046]/25 text-white"
+              : "border-white/15 bg-white/5 text-zinc-200 hover:border-[#00e5ff]/45 hover:text-white"
+          }`}
+        >
+          {isPttListening ? (
+            <>
+              <Square className="h-3.5 w-3.5 fill-current text-[#ff3046]" />
+              <span className="hidden sm:inline">Stop</span>
+            </>
+          ) : (
+            <>
+              <Mic className="h-3.5 w-3.5 text-[#00e5ff]" />
+              <span className="hidden sm:inline">Talk</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -2,14 +2,11 @@
 
 import {
   Languages,
-  Radio,
   Send,
   Sparkles,
   Trash2,
   TrendingUp,
   Users,
-  Volume2,
-  VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentStatusCard } from "@/components/AgentStatusCard";
@@ -20,6 +17,10 @@ import { MorningBriefModal } from "@/components/MorningBriefModal";
 import { PwaRegistrar } from "@/components/PwaRegistrar";
 import { type CoreState, UltronCore } from "@/components/UltronCore";
 import { UltronNav } from "@/components/UltronNav";
+import {
+  PushToTalkComposerControls,
+  VoiceStatusBar,
+} from "@/components/VoiceControls";
 import {
   type BootReadinessReport,
   createCheckingBootReport,
@@ -40,8 +41,7 @@ import {
   readClientMemories,
   syncLoadMemories,
 } from "@/lib/client/memory-client";
-import { useAudioCore } from "@/lib/client/use-audio-core";
-import { useUltronSpeech } from "@/lib/client/use-speech";
+import { useVoiceEngine } from "@/lib/client/voice/use-voice-engine";
 import type {
   CalendarProposal,
   CallProposal,
@@ -70,7 +70,6 @@ export default function HomePage() {
   const [inputText, setInputText] = useState("");
   const [isThinking, setIsThinking] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [langMode, setLangMode] = useState<VoiceLangMode>("auto");
   const [meetingOpen, setMeetingOpen] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
@@ -130,14 +129,12 @@ export default function HomePage() {
     }
   }, [muted]);
 
-  const {
-    isSpeaking,
-    audioLevel,
-    ttsError,
-    speakText,
-    stopSpeaking,
-    unlockAudio,
-  } = useAudioCore();
+  const sendMessageRef = useRef<(rawText: string) => Promise<void>>(async () => undefined);
+
+  const voice = useVoiceEngine({
+    onSubmitTranscript: (text) => sendMessageRef.current(text),
+  });
+  const isSpeaking = voice.snapshot.state === "SPEAKING";
 
   useEffect(() => {
     let active = true;
@@ -304,8 +301,7 @@ export default function HomePage() {
         return;
       }
 
-      unlockAudio();
-      stopSpeaking();
+      voice.stopSpeaking();
       const priorMessages = messagesRef.current.filter(
         (m) => m.id !== "ultron-welcome"
       );
@@ -384,99 +380,60 @@ export default function HomePage() {
         setMessages((prev) => [...prev, assistantMsg]);
 
         if (!mutedRef.current && spokenText) {
-          speakText(spokenText);
+          voice.speakResponse(spokenText);
+        } else if (voice.snapshot.continuousActive) {
+          voice.speakResponse("");
         }
       } catch (err) {
         const errorText =
-          err instanceof Error ? err.message : "Connection to Gemini failed.";
+          err instanceof Error ? err.message : "Connection to AI core failed.";
         setMessages((prev) => [
           ...prev,
           {
             id: `err-${Date.now()}`,
             role: "assistant",
-            content: `System fault, Boss: ${errorText}`,
+            content: `System fault, Sir: ${errorText}`,
             timestamp: new Date().toISOString(),
           },
         ]);
+        voice.notifyChatFailed(errorText);
       } finally {
         isThinkingRef.current = false;
         setIsThinking(false);
       }
     },
-    [speakText, stopSpeaking, unlockAudio]
+    [voice]
   );
 
-  const handleWakeTriggered = useCallback(async () => {
-    unlockAudio();
-    if (!mutedRef.current) {
-      void speakText("At your service, Sir");
-      await new Promise((r) => setTimeout(r, 1150));
-      stopSpeaking();
-    }
-  }, [speakText, stopSpeaking, unlockAudio]);
-
-  const speech = useUltronSpeech({
-    langMode,
-    wakeWordEnabled: wakeWordEnabled && !meetingOpen,
-    isBusy: isThinking || isSpeaking,
-    onCommandFinal: sendMessage,
-    onWakeTriggered: handleWakeTriggered,
-  });
+  useEffect(() => {
+    sendMessageRef.current = sendMessage;
+  }, [sendMessage]);
 
   useEffect(() => {
-    if (!wakeWordEnabled || typeof navigator === "undefined" || !("wakeLock" in navigator)) {
-      return;
-    }
-    let sentinel: { release: () => Promise<void> } | null = null;
-    let active = true;
-
-    const acquire = async () => {
-      try {
-        const nav = navigator as unknown as {
-          wakeLock: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
-        };
-        if (active && document.visibilityState === "visible") {
-          sentinel = await nav.wakeLock.request("screen");
-        }
-      } catch {
-        return;
-      }
-    };
-
-    void acquire();
-    const onVis = () => {
-      if (document.visibilityState === "visible") {
-        void acquire();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", onVis);
-      if (sentinel) {
-        sentinel.release().catch(() => undefined);
-      }
-    };
-  }, [wakeWordEnabled]);
+    voice.updateSettings({
+      lang: langMode === "auto" ? "en-IN" : langMode,
+      speechEnabled: !muted,
+    });
+  }, [langMode, muted, voice]);
 
   const handleMicToggle = () => {
-    unlockAudio();
-    if (isSpeaking) {
-      stopSpeaking();
+    if (voice.snapshot.state === "SPEAKING") {
+      voice.stopSpeaking();
     }
-    if (speech.isListeningCommand) {
-      speech.stopCommandListening();
+    if (voice.snapshot.state === "LISTENING" && !voice.snapshot.continuousActive) {
+      voice.stopPushToTalk();
     } else {
-      speech.startCommandListening();
+      void voice.startPushToTalk();
     }
   };
 
   const handleToggleMute = () => {
-    if (!muted) {
-      stopSpeaking();
+    const nextMuted = !muted;
+    if (nextMuted) {
+      voice.stopSpeaking();
     }
-    setMuted((prev) => !prev);
+    voice.updateSettings({ speechEnabled: !nextMuted });
+    setMuted(nextMuted);
   };
 
   const handleApproveCalendar = async (
@@ -898,20 +855,20 @@ export default function HomePage() {
 
   const coreState: CoreState = meetingOpen
     ? "meeting"
-    : speech.isListeningCommand
+    : voice.snapshot.state === "LISTENING"
       ? "listening"
-      : isThinking || speech.isTranscribing
+      : isThinking || voice.snapshot.state === "PROCESSING"
         ? "thinking"
         : isSpeaking
           ? "speaking"
-          : speech.isWakeActive
+          : voice.snapshot.continuousActive
             ? "wake_standby"
             : "idle";
 
   const activeAudioLevel = isSpeaking
-    ? audioLevel
-    : speech.isListeningCommand
-      ? speech.micLevel
+    ? 0.45
+    : voice.snapshot.state === "LISTENING"
+      ? 0.35
       : 0;
 
   return (
@@ -941,49 +898,29 @@ export default function HomePage() {
           <UltronCore
             state={coreState}
             audioLevel={activeAudioLevel}
-            interimTranscript={speech.interimTranscript}
-            speechSupported={speech.supported}
+            interimTranscript={voice.snapshot.interimTranscript}
+            speechSupported={voice.snapshot.capabilities.recognitionSupported}
             onMicToggle={handleMicToggle}
-            onStopSpeaking={stopSpeaking}
+            onStopSpeaking={voice.stopSpeaking}
+          />
+
+          <VoiceStatusBar
+            snapshot={voice.snapshot}
+            reducedMotion={reducedMotion}
+            onStartContinuous={() => {
+              void voice.startContinuousSession();
+            }}
+            onEndConversation={voice.endConversation}
+            onStopSpeaking={voice.stopSpeaking}
+            onUpdateSettings={(patch) => {
+              if (patch.speechEnabled !== undefined) {
+                setMuted(!patch.speechEnabled);
+              }
+              voice.updateSettings(patch);
+            }}
           />
 
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-mono transition cursor-pointer ${
-                muted
-                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
-                  : "border-[#00e5ff]/35 bg-[#00e5ff]/10 text-[#00e5ff]"
-              }`}
-            >
-              {muted ? (
-                <VolumeX className="h-3.5 w-3.5" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5" />
-              )}
-              <span>{muted ? "Muted (Text-Only)" : "Voice Active"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setWakeWordEnabled((v) => !v)}
-              disabled={!speech.webSpeechSupported}
-              title={
-                speech.webSpeechSupported
-                  ? 'Toggle hands-free "Hey Ultron" wake listener'
-                  : "Continuous wake-word requires browser Web Speech API; use Mic button instead"
-              }
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-mono transition cursor-pointer disabled:opacity-40 ${
-                wakeWordEnabled
-                  ? "border-[#ff3046]/60 bg-[#ff3046]/20 text-white shadow-[0_0_16px_rgba(255,48,70,0.3)]"
-                  : "border-white/15 bg-black/50 text-zinc-400 hover:text-white"
-              }`}
-            >
-              <Radio className="h-3.5 w-3.5" />
-              <span>&ldquo;Hey Ultron&rdquo; {wakeWordEnabled ? "ON" : "OFF"}</span>
-            </button>
-
             <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/50 px-2 py-1 text-xs font-mono">
               <Languages className="h-3.5 w-3.5 text-[#00e5ff]" />
               <select
@@ -1022,12 +959,6 @@ export default function HomePage() {
               <span>Morning Brief</span>
             </button>
           </div>
-
-          {(speech.speechError || ttsError) && (
-            <p className="mt-2 text-center text-xs font-mono text-amber-300">
-              {speech.speechError || ttsError}
-            </p>
-          )}
         </section>
 
         <AgentStatusCard />
@@ -1079,29 +1010,44 @@ export default function HomePage() {
             <div ref={chatEndRef} />
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendMessage(inputText);
-            }}
-            className="mt-4 flex items-center gap-2 rounded-2xl border border-white/15 bg-black/75 p-2 focus-within:border-[#ff3046]/60"
-          >
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder='Type or speak: "meeting kal 4 baje set karo" / "EMPOWERLIFE4U reel idea"...'
-              className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!inputText.trim() || isThinking}
-              className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-40 cursor-pointer"
+          <div className="mt-4 space-y-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendMessage(inputText);
+              }}
+              className="flex items-center gap-2 rounded-2xl border border-white/15 bg-black/75 p-2 focus-within:border-[#ff3046]/60"
             >
-              <Send className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Send</span>
-            </button>
-          </form>
+              <PushToTalkComposerControls
+                snapshot={voice.snapshot}
+                isBusy={isThinking}
+                onStartPtt={() => {
+                  void voice.startPushToTalk();
+                }}
+                onStopPtt={voice.stopPushToTalk}
+                onCancelPtt={voice.cancelPushToTalk}
+                onDraftChange={voice.setDraftTranscript}
+                onSubmitDraft={() => {
+                  void voice.submitPushToTalk();
+                }}
+              />
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder='Type or speak: "meeting kal 4 baje set karo" / "EMPOWERLIFE4U reel idea"...'
+                className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!inputText.trim() || isThinking}
+                className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-40 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Send</span>
+              </button>
+            </form>
+          </div>
         </section>
       </main>
 
@@ -1120,7 +1066,7 @@ export default function HomePage() {
         onClose={() => setBriefOpen(false)}
         onSpeak={(text) => {
           if (!muted) {
-            speakText(text);
+            voice.speakResponse(text);
           }
         }}
         onUpdateWatchlistMemory={handleUpdateWatchlistMemory}
