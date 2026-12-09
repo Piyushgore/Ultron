@@ -1,3 +1,9 @@
+import type {
+  TtsProviderId,
+  TtsProviderPreference,
+  TtsProviderStatus,
+} from "./tts-providers";
+
 export type VoiceEngineState =
   | "IDLE"
   | "REQUESTING_PERMISSION"
@@ -31,6 +37,7 @@ export interface VoiceSettings {
   speechEnabled: boolean;
   interruptOnSpeech: boolean;
   lang: string;
+  ttsProviderPreference: TtsProviderPreference;
 }
 
 export interface VoiceEngineSnapshot {
@@ -43,6 +50,10 @@ export interface VoiceEngineSnapshot {
   error: string | null;
   capabilities: VoiceCapabilities;
   voices: VoiceOption[];
+  ttsProviders: TtsProviderStatus[];
+  activeTtsProvider: TtsProviderId | null;
+  activeTtsVoiceLabel: string;
+  ttsAvailabilityReason: string | null;
   settings: VoiceSettings;
 }
 
@@ -111,6 +122,16 @@ export interface SpeechSynthesisLike {
   removeEventListener?: (type: string, listener: () => void) => void;
 }
 
+export interface AudioPlayerLike {
+  volume: number;
+  src: string;
+  onplay: (() => void) | null;
+  onended: (() => void) | null;
+  onerror: (() => void) | null;
+  play: () => Promise<void>;
+  pause: () => void;
+}
+
 export interface VoiceEnvironment {
   SpeechRecognition?: new () => SpeechRecognitionLike;
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
@@ -121,4 +142,8 @@ export interface VoiceEnvironment {
       audio: boolean;
     }) => Promise<{ getTracks: () => Array<{ stop: () => void }> }>;
   };
+  fetchFn?: typeof fetch;
+  createAudio?: (src: string) => AudioPlayerLike;
+  createObjectURL?: (blob: Blob) => string;
+  revokeObjectURL?: (url: string) => void;
 }

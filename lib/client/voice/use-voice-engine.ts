@@ -19,6 +19,10 @@ const INITIAL_SSR_SNAPSHOT: VoiceEngineSnapshot = {
     speechMayUseVendorCloud: false,
   },
   voices: [],
+  ttsProviders: [],
+  activeTtsProvider: null,
+  activeTtsVoiceLabel: "Checking Voice Provider...",
+  ttsAvailabilityReason: null,
   settings: {
     voiceURI: null,
     rate: 0.95,
@@ -26,6 +30,7 @@ const INITIAL_SSR_SNAPSHOT: VoiceEngineSnapshot = {
     speechEnabled: true,
     interruptOnSpeech: true,
     lang: "en-IN",
+    ttsProviderPreference: "auto",
   },
 };
 
@@ -52,6 +57,7 @@ export function useVoiceEngine(params: {
     Promise.resolve().then(() => {
       setSnapshot(engine.getSnapshot());
       engine.refreshVoices();
+      void engine.refreshTtsProviders();
     });
 
     const onPageHide = () => {
@@ -118,6 +124,15 @@ export function useVoiceEngine(params: {
     (patch: Partial<VoiceSettings>) => engineRef.current?.updateSettings(patch),
     []
   );
+  const auditionVoice = useCallback(
+    (scriptType: "primary" | "warning" = "primary") =>
+      engineRef.current?.auditionVoice(scriptType),
+    []
+  );
+  const refreshTtsProviders = useCallback(
+    () => engineRef.current?.refreshTtsProviders() ?? Promise.resolve([]),
+    []
+  );
 
   return {
     snapshot,
@@ -132,5 +147,7 @@ export function useVoiceEngine(params: {
     notifyChatFailed,
     stopSpeaking,
     updateSettings,
+    auditionVoice,
+    refreshTtsProviders,
   };
 }

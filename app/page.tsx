@@ -912,6 +912,7 @@ export default function HomePage() {
             }}
             onEndConversation={voice.endConversation}
             onStopSpeaking={voice.stopSpeaking}
+            onAuditionVoice={voice.auditionVoice}
             onUpdateSettings={(patch) => {
               if (patch.speechEnabled !== undefined) {
                 setMuted(!patch.speechEnabled);

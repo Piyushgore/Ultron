@@ -1,0 +1,202 @@
+export type TtsProviderId = "elevenlabs" | "piper_local" | "browser_fallback";
+export type TtsProviderPreference = "auto" | TtsProviderId;
+
+export interface TtsProviderStatus {
+  provider: TtsProviderId;
+  available: boolean;
+  label: string;
+  voiceLabel: string;
+  reason?: string;
+}
+
+export const ULTRON_AUDITION_SCRIPTS = {
+  primary:
+    "Good evening, Sir. All systems are standing by. I've completed the requested analysis. There are three matters requiring your attention. Shall I proceed?",
+  warning:
+    "Sir, the requested operation cannot proceed. The required system is currently unavailable.",
+} as const;
+
+export function splitSpeechChunks(text: string, maxChunkLength = 260): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return [];
+  if (normalized.length <= maxChunkLength) return [normalized];
+
+  const sentences = normalized.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [normalized];
+  const chunks: string[] = [];
+  let current = "";
+
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
+
+    if (!current) {
+      if (sentence.length <= maxChunkLength) {
+        current = sentence;
+      } else {
+        chunks.push(...splitLongSentence(sentence, maxChunkLength));
+      }
+      continue;
+    }
+
+    if (current.length + 1 + sentence.length <= maxChunkLength) {
+      current = `${current} ${sentence}`;
+    } else {
+      chunks.push(current);
+      if (sentence.length <= maxChunkLength) {
+        current = sentence;
+      } else {
+        chunks.push(...splitLongSentence(sentence, maxChunkLength));
+        current = "";
+      }
+    }
+  }
+
+  if (current) {
+    chunks.push(current);
+  }
+
+  return chunks;
+}
+
+function splitLongSentence(sentence: string, maxChunkLength: number): string[] {
+  const words = sentence.split(/\s+/);
+  const parts: string[] = [];
+  let buffer = "";
+
+  for (const word of words) {
+    if (!buffer) {
+      buffer = word;
+    } else if (buffer.length + 1 + word.length <= maxChunkLength) {
+      buffer = `${buffer} ${word}`;
+    } else {
+      parts.push(buffer);
+      buffer = word;
+    }
+  }
+  if (buffer) {
+    parts.push(buffer);
+  }
+  return parts;
+}
+
+export async function probeTtsProviders(
+  fetchFn: typeof fetch = fetch,
+  browserSynthesisSupported = false
+): Promise<TtsProviderStatus[]> {
+  const [elevenRes, piperRes] = await Promise.all([
+    fetchFn("/api/tts", { method: "GET", cache: "no-store" })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetchFn("/api/tts/local", { method: "GET", cache: "no-store" })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  ]);
+
+  const elevenStatus: TtsProviderStatus = {
+    provider: "elevenlabs",
+    available: Boolean(elevenRes?.available),
+    label: "ElevenLabs (Free Quota)",
+    voiceLabel:
+      typeof elevenRes?.voiceLabel === "string"
+        ? elevenRes.voiceLabel
+        : "ElevenLabs",
+    reason:
+      typeof elevenRes?.reason === "string"
+        ? elevenRes.reason
+        : "ElevenLabs entitlement not verified.",
+  };
+
+  const piperStatus: TtsProviderStatus = {
+    provider: "piper_local",
+    available: Boolean(piperRes?.available),
+    label: "Local Neural (Piper)",
+    voiceLabel:
+      typeof piperRes?.voiceLabel === "string"
+        ? piperRes.voiceLabel
+        : "ULTRON Neural British Male (en_GB-northern_english_male-medium)",
+    reason:
+      typeof piperRes?.reason === "string"
+        ? piperRes.reason
+        : piperRes?.available
+          ? undefined
+          : "Local Piper TTS is not available on this host.",
+  };
+
+  const browserStatus: TtsProviderStatus = {
+    provider: "browser_fallback",
+    available: browserSynthesisSupported,
+    label: "Browser Fallback (Web Speech)",
+    voiceLabel: "System Browser Voice (Fallback)",
+    reason: browserSynthesisSupported
+      ? undefined
+      : "Browser speechSynthesis is unavailable.",
+  };
+
+  return [elevenStatus, piperStatus, browserStatus];
+}
+
+export function selectActiveTtsProvider(
+  statuses: TtsProviderStatus[],
+  preference: TtsProviderPreference = "auto"
+): TtsProviderStatus | null {
+  if (preference !== "auto") {
+    const preferred = statuses.find(
+      (item) => item.provider === preference && item.available
+    );
+    if (preferred) return preferred;
+  }
+
+  const priority: TtsProviderId[] = [
+    "elevenlabs",
+    "piper_local",
+    "browser_fallback",
+  ];
+  for (const id of priority) {
+    const match = statuses.find((item) => item.provider === id && item.available);
+    if (match) return match;
+  }
+
+  return null;
+}
+
+export class TtsSynthesisError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "TtsSynthesisError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export async function synthesizeRemoteAudioBlob(
+  provider: "elevenlabs" | "piper_local",
+  text: string,
+  rate: number,
+  signal: AbortSignal,
+  fetchFn: typeof fetch = fetch
+): Promise<Blob> {
+  const endpoint = provider === "elevenlabs" ? "/api/tts" : "/api/tts/local";
+  const res = await fetchFn(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, rate }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+    };
+    throw new TtsSynthesisError(
+      data.error || `TTS provider ${provider} failed (${res.status})`,
+      res.status,
+      data.code
+    );
+  }
+
+  return res.blob();
+}

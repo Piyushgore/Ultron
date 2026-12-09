@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import type { TtsProviderPreference } from "@/lib/client/voice/tts-providers";
 import type { VoiceEngineSnapshot, VoiceSettings } from "@/lib/client/voice/types";
 
 export function VoiceStatusBar(props: {
@@ -21,6 +22,7 @@ export function VoiceStatusBar(props: {
   onEndConversation: () => void;
   onStopSpeaking: () => void;
   onUpdateSettings: (patch: Partial<VoiceSettings>) => void;
+  onAuditionVoice?: (scriptType?: "primary" | "warning") => void;
 }) {
   const {
     snapshot,
@@ -29,6 +31,7 @@ export function VoiceStatusBar(props: {
     onEndConversation,
     onStopSpeaking,
     onUpdateSettings,
+    onAuditionVoice,
   } = props;
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -148,7 +151,13 @@ export function VoiceStatusBar(props: {
           )}
           {isSpeaking && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 text-emerald-300">
-              ULTRON Speaking (browser voice)
+              ULTRON Speaking (
+              {snapshot.activeTtsProvider === "piper_local"
+                ? "Local Neural"
+                : snapshot.activeTtsProvider === "elevenlabs"
+                  ? "ElevenLabs"
+                  : "Browser Fallback"}
+              )
             </span>
           )}
           {!snapshot.capabilities.recognitionSupported && (
@@ -167,7 +176,7 @@ export function VoiceStatusBar(props: {
         <div className="mx-auto max-w-xl rounded-2xl border border-white/15 bg-black/80 p-3.5 text-xs font-mono text-zinc-300">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <span className="font-semibold text-white">
-              Browser Voice Settings (₹0 Web Speech)
+              ULTRON Voice Settings (₹0/month)
             </span>
             <button
               type="button"
@@ -179,9 +188,56 @@ export function VoiceStatusBar(props: {
             </button>
           </div>
 
+          <div className="mt-2.5 rounded-xl border border-white/10 bg-[#090910] px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-400">
+                Active Voice:{" "}
+                <span className="text-[#00e5ff]">
+                  {snapshot.activeTtsVoiceLabel}
+                </span>
+              </span>
+              <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] text-zinc-300">
+                {snapshot.activeTtsProvider === "piper_local"
+                  ? "Local Neural (Piper)"
+                  : snapshot.activeTtsProvider === "elevenlabs"
+                    ? "ElevenLabs (Free Quota)"
+                    : snapshot.activeTtsProvider === "browser_fallback"
+                      ? "Browser Fallback"
+                      : "Unavailable"}
+              </span>
+            </div>
+            {snapshot.ttsAvailabilityReason && (
+              <p className="mt-1 text-[10px] text-amber-300/90">
+                {snapshot.ttsAvailabilityReason}
+              </p>
+            )}
+          </div>
+
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-zinc-400">Browser Voice</span>
+              <span className="text-[11px] text-zinc-400">TTS Provider</span>
+              <select
+                value={snapshot.settings.ttsProviderPreference}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ttsProviderPreference: e.target.value as TtsProviderPreference,
+                  })
+                }
+                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+              >
+                <option value="auto">Auto (Best Free Neural)</option>
+                {snapshot.ttsProviders.map((p) => (
+                  <option key={p.provider} value={p.provider} disabled={!p.available}>
+                    {p.label} {p.available ? "" : "(Unavailable)"}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-zinc-400">
+                Browser Fallback Voice
+              </span>
               <select
                 value={snapshot.settings.voiceURI || ""}
                 onChange={(e) =>
@@ -247,6 +303,27 @@ export function VoiceStatusBar(props: {
               </span>
             </label>
           </div>
+
+          {onAuditionVoice && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-2.5">
+              <button
+                type="button"
+                onClick={() => onAuditionVoice("primary")}
+                disabled={!snapshot.capabilities.synthesisSupported}
+                className="rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-3 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/20 cursor-pointer disabled:opacity-40"
+              >
+                Audition Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => onAuditionVoice("warning")}
+                disabled={!snapshot.capabilities.synthesisSupported}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
+              >
+                Audition Warning
+              </button>
+            </div>
+          )}
 
           <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
             Privacy notice: Browser SpeechRecognition may process audio via your

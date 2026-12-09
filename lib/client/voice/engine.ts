@@ -1,5 +1,14 @@
 import { isLikelySelfEcho, prepareSpokenText } from "./speech-text";
+import {
+  probeTtsProviders,
+  selectActiveTtsProvider,
+  splitSpeechChunks,
+  synthesizeRemoteAudioBlob,
+  type TtsProviderStatus,
+  ULTRON_AUDITION_SCRIPTS,
+} from "./tts-providers";
 import type {
+  AudioPlayerLike,
   SpeechRecognitionErrorEventLike,
   SpeechRecognitionEventLike,
   SpeechRecognitionLike,
@@ -34,6 +43,19 @@ export function getBrowserVoiceEnvironment(): VoiceEnvironment {
     mediaDevices:
       typeof navigator !== "undefined" && navigator.mediaDevices
         ? (navigator.mediaDevices as unknown as VoiceEnvironment["mediaDevices"])
+        : undefined,
+    fetchFn: typeof fetch !== "undefined" ? fetch.bind(window) : undefined,
+    createAudio:
+      typeof Audio !== "undefined"
+        ? (src: string) => new Audio(src) as unknown as AudioPlayerLike
+        : undefined,
+    createObjectURL:
+      typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+        ? (blob: Blob) => URL.createObjectURL(blob)
+        : undefined,
+    revokeObjectURL:
+      typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function"
+        ? (url: string) => URL.revokeObjectURL(url)
         : undefined,
   };
 }
@@ -90,6 +112,9 @@ export class UltronVoiceEngine {
   private recognitionSessionId = 0;
   private speakingSessionId = 0;
   private currentSpokenText = "";
+  private activeAudio: AudioPlayerLike | null = null;
+  private activeAudioUrl: string | null = null;
+  private audioAbortController: AbortController | null = null;
   private disposed = false;
 
   private restartTimestamps: number[] = [];
@@ -111,6 +136,36 @@ export class UltronVoiceEngine {
     this.nowFn = params.nowFn || (() => Date.now());
 
     const capabilities = detectVoiceCapabilities(this.env);
+    const initialProviders: TtsProviderStatus[] = [
+      {
+        provider: "elevenlabs",
+        available: false,
+        label: "ElevenLabs (Free Quota)",
+        voiceLabel: "ElevenLabs",
+        reason: "Checking free entitlement...",
+      },
+      {
+        provider: "piper_local",
+        available: false,
+        label: "Local Neural (Piper)",
+        voiceLabel:
+          "ULTRON Neural British Male (en_GB-northern_english_male-medium)",
+        reason: "Checking local neural voice...",
+      },
+      {
+        provider: "browser_fallback",
+        available: capabilities.synthesisSupported,
+        label: "Browser Fallback (Web Speech)",
+        voiceLabel: "System Browser Voice (Fallback)",
+        reason: capabilities.synthesisSupported
+          ? undefined
+          : "Browser speechSynthesis is unavailable.",
+      },
+    ];
+    const initialActive = selectActiveTtsProvider(
+      initialProviders,
+      params.initialSettings?.ttsProviderPreference ?? "auto"
+    );
     this.snapshot = {
       state:
         capabilities.recognitionSupported || capabilities.synthesisSupported
@@ -124,6 +179,11 @@ export class UltronVoiceEngine {
       error: null,
       capabilities,
       voices: [],
+      ttsProviders: initialProviders,
+      activeTtsProvider: initialActive?.provider ?? null,
+      activeTtsVoiceLabel:
+        initialActive?.voiceLabel ?? "No TTS Provider Available",
+      ttsAvailabilityReason: null,
       settings: {
         voiceURI: params.initialSettings?.voiceURI ?? null,
         rate: Math.min(1.4, Math.max(0.6, params.initialSettings?.rate ?? 0.95)),
@@ -131,6 +191,8 @@ export class UltronVoiceEngine {
         speechEnabled: params.initialSettings?.speechEnabled ?? true,
         interruptOnSpeech: params.initialSettings?.interruptOnSpeech ?? true,
         lang: params.initialSettings?.lang ?? "en-IN",
+        ttsProviderPreference:
+          params.initialSettings?.ttsProviderPreference ?? "auto",
       },
     };
 
@@ -177,6 +239,75 @@ export class UltronVoiceEngine {
     return options;
   }
 
+  async refreshTtsProviders(): Promise<TtsProviderStatus[]> {
+    const browserSupported = Boolean(
+      this.env.speechSynthesis && this.env.SpeechSynthesisUtterance
+    );
+    const statuses = this.env.fetchFn
+      ? await probeTtsProviders(this.env.fetchFn, browserSupported)
+      : [
+          {
+            provider: "elevenlabs" as const,
+            available: false,
+            label: "ElevenLabs (Free Quota)",
+            voiceLabel: "ElevenLabs",
+            reason: "Network fetch unavailable.",
+          },
+          {
+            provider: "piper_local" as const,
+            available: false,
+            label: "Local Neural (Piper)",
+            voiceLabel:
+              "ULTRON Neural British Male (en_GB-northern_english_male-medium)",
+            reason: "Local TTS API unavailable.",
+          },
+          {
+            provider: "browser_fallback" as const,
+            available: browserSupported,
+            label: "Browser Fallback (Web Speech)",
+            voiceLabel: "System Browser Voice (Fallback)",
+            reason: browserSupported
+              ? undefined
+              : "Browser speechSynthesis is unavailable.",
+          },
+        ];
+
+    if (this.disposed) return statuses;
+
+    const active = selectActiveTtsProvider(
+      statuses,
+      this.snapshot.settings.ttsProviderPreference
+    );
+    const piperStatus = statuses.find((s) => s.provider === "piper_local");
+    const elevenStatus = statuses.find((s) => s.provider === "elevenlabs");
+    const reason =
+      active?.provider === "browser_fallback"
+        ? piperStatus?.reason || elevenStatus?.reason || null
+        : active?.provider === "piper_local" && elevenStatus?.reason
+          ? elevenStatus.reason
+          : null;
+
+    const nextCapabilities: VoiceCapabilities = {
+      ...this.snapshot.capabilities,
+      synthesisSupported: Boolean(active),
+    };
+
+    this.emit({
+      ttsProviders: statuses,
+      activeTtsProvider: active?.provider ?? null,
+      activeTtsVoiceLabel: active?.voiceLabel ?? "No TTS Provider Available",
+      ttsAvailabilityReason: reason,
+      capabilities: nextCapabilities,
+      state:
+        this.snapshot.state === "UNSUPPORTED" &&
+        (nextCapabilities.recognitionSupported ||
+          nextCapabilities.synthesisSupported)
+          ? "IDLE"
+          : this.snapshot.state,
+    });
+    return statuses;
+  }
+
   updateSettings(patch: Partial<VoiceSettings>): void {
     const next: VoiceSettings = {
       ...this.snapshot.settings,
@@ -193,7 +324,15 @@ export class UltronVoiceEngine {
     if (!next.speechEnabled && this.snapshot.state === "SPEAKING") {
       this.stopSpeaking();
     }
-    this.emit({ settings: next });
+    const active = selectActiveTtsProvider(
+      this.snapshot.ttsProviders,
+      next.ttsProviderPreference
+    );
+    this.emit({
+      settings: next,
+      activeTtsProvider: active?.provider ?? null,
+      activeTtsVoiceLabel: active?.voiceLabel ?? "No TTS Provider Available",
+    });
   }
 
   private clearRestartTimer(): void {
@@ -636,14 +775,25 @@ export class UltronVoiceEngine {
     }
   }
 
-  speakResponse(rawText: string): void {
+  auditionVoice(scriptType: "primary" | "warning" = "primary"): void {
+    const script = ULTRON_AUDITION_SCRIPTS[scriptType];
+    this.speakResponse(script, { forceSpeak: true });
+  }
+
+  speakResponse(rawText: string, options?: { forceSpeak?: boolean }): void {
     if (this.disposed) return;
     const spokenText = prepareSpokenText(rawText);
+    const active = selectActiveTtsProvider(
+      this.snapshot.ttsProviders,
+      this.snapshot.settings.ttsProviderPreference
+    );
+    const canSpeak =
+      Boolean(active) || this.snapshot.capabilities.synthesisSupported;
 
     if (
       !spokenText ||
-      !this.snapshot.settings.speechEnabled ||
-      !this.snapshot.capabilities.synthesisSupported
+      (!options?.forceSpeak && !this.snapshot.settings.speechEnabled) ||
+      !canSpeak
     ) {
       if (this.snapshot.continuousActive) {
         this.startRecognitionSession({ mode: "continuous" });
@@ -653,8 +803,208 @@ export class UltronVoiceEngine {
       return;
     }
 
-    const synth = this.env.speechSynthesis!;
-    const UtteranceCtor = this.env.SpeechSynthesisUtterance!;
+    if (
+      (active?.provider === "elevenlabs" || active?.provider === "piper_local") &&
+      this.env.fetchFn &&
+      this.env.createAudio
+    ) {
+      void this.speakWithAudioProvider(active.provider, spokenText);
+      return;
+    }
+
+    this.speakWithBrowserSynthesis(spokenText, false);
+  }
+
+  private async speakWithAudioProvider(
+    provider: "elevenlabs" | "piper_local",
+    spokenText: string
+  ): Promise<void> {
+    this.stopSpeakingInternal();
+    const speakSid = this.speakingSessionId;
+    this.currentSpokenText = spokenText;
+    const controller = new AbortController();
+    this.audioAbortController = controller;
+    this.emit({ state: "SPEAKING", error: null });
+
+    const chunks = splitSpeechChunks(spokenText);
+    let bargeInStarted = false;
+
+    try {
+      for (const chunk of chunks) {
+        if (
+          this.disposed ||
+          speakSid !== this.speakingSessionId ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+
+        const blob = await synthesizeRemoteAudioBlob(
+          provider,
+          chunk,
+          this.snapshot.settings.rate,
+          controller.signal,
+          this.env.fetchFn!
+        );
+
+        if (
+          this.disposed ||
+          speakSid !== this.speakingSessionId ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+
+        const blobUrl = this.env.createObjectURL
+          ? this.env.createObjectURL(blob)
+          : "";
+        this.activeAudioUrl = blobUrl || null;
+        const audio = this.env.createAudio!(blobUrl);
+        this.activeAudio = audio;
+        audio.volume = this.snapshot.settings.volume;
+
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const settle = (err?: unknown) => {
+            if (settled) return;
+            settled = true;
+            audio.onplay = null;
+            audio.onended = null;
+            audio.onerror = null;
+            if (err) reject(err);
+            else resolve();
+          };
+
+          const onAbort = () => {
+            try {
+              audio.pause();
+            } catch {
+              // ignore pause errors
+            }
+            settle();
+          };
+
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+
+          audio.onplay = () => {
+            if (
+              !bargeInStarted &&
+              !this.disposed &&
+              speakSid === this.speakingSessionId &&
+              this.snapshot.continuousActive &&
+              this.snapshot.settings.interruptOnSpeech &&
+              this.snapshot.capabilities.recognitionSupported
+            ) {
+              bargeInStarted = true;
+              this.startRecognitionSession({
+                mode: "continuous",
+                isBargeIn: true,
+              });
+            }
+          };
+
+          audio.onended = () => {
+            controller.signal.removeEventListener("abort", onAbort);
+            settle();
+          };
+          audio.onerror = () => {
+            controller.signal.removeEventListener("abort", onAbort);
+            settle(new Error("Audio playback failed."));
+          };
+
+          audio.play().catch((err) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            settle(err);
+          });
+        });
+
+        this.activeAudio = null;
+        if (this.activeAudioUrl && this.env.revokeObjectURL) {
+          this.env.revokeObjectURL(this.activeAudioUrl);
+        }
+        this.activeAudioUrl = null;
+      }
+
+      if (
+        this.disposed ||
+        speakSid !== this.speakingSessionId ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      this.currentSpokenText = "";
+      if (this.snapshot.continuousActive) {
+        this.startRecognitionSession({ mode: "continuous" });
+      } else {
+        this.emit({ state: "IDLE" });
+      }
+    } catch (error) {
+      if (
+        this.disposed ||
+        speakSid !== this.speakingSessionId ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      this.activeAudio = null;
+      if (this.activeAudioUrl && this.env.revokeObjectURL) {
+        this.env.revokeObjectURL(this.activeAudioUrl);
+      }
+      this.activeAudioUrl = null;
+
+      if (provider === "elevenlabs") {
+        const piperStatus = this.snapshot.ttsProviders.find(
+          (p) => p.provider === "piper_local"
+        );
+        if (piperStatus?.available) {
+          await this.speakWithAudioProvider("piper_local", spokenText);
+          return;
+        }
+      }
+
+      if (this.env.speechSynthesis && this.env.SpeechSynthesisUtterance) {
+        this.speakWithBrowserSynthesis(spokenText, false);
+        return;
+      }
+
+      this.currentSpokenText = "";
+      const msg =
+        error instanceof Error
+          ? error.message
+          : "Voice playback failed; full response remains in chat.";
+      this.emit({ error: msg });
+      if (this.snapshot.continuousActive) {
+        this.startRecognitionSession({ mode: "continuous" });
+      } else {
+        this.emit({ state: "IDLE" });
+      }
+    }
+  }
+
+  private speakWithBrowserSynthesis(
+    spokenText: string,
+    isRetryAfterError: boolean
+  ): void {
+    const synth = this.env.speechSynthesis;
+    const UtteranceCtor = this.env.SpeechSynthesisUtterance;
+    if (!synth || !UtteranceCtor) {
+      if (this.snapshot.continuousActive) {
+        this.startRecognitionSession({ mode: "continuous" });
+      } else {
+        this.emit({
+          state: "IDLE",
+          error: isRetryAfterError
+            ? "Voice playback failed; full response remains in chat."
+            : null,
+        });
+      }
+      return;
+    }
+
     this.stopSpeakingInternal();
 
     const speakSid = this.speakingSessionId;
@@ -663,7 +1013,7 @@ export class UltronVoiceEngine {
     utterance.lang = this.snapshot.settings.lang;
     utterance.rate = this.snapshot.settings.rate;
     utterance.volume = this.snapshot.settings.volume;
-    utterance.pitch = 1.0;
+    utterance.pitch = 0.85;
 
     const voices = synth.getVoices?.() || [];
     const chosen = selectPreferredEnglishVoice(
@@ -715,6 +1065,30 @@ export class UltronVoiceEngine {
   private stopSpeakingInternal(): void {
     this.speakingSessionId += 1;
     this.currentSpokenText = "";
+    if (this.audioAbortController) {
+      try {
+        this.audioAbortController.abort();
+      } catch {
+        // ignore abort errors
+      }
+      this.audioAbortController = null;
+    }
+    if (this.activeAudio) {
+      try {
+        this.activeAudio.pause();
+      } catch {
+        // ignore pause errors
+      }
+      this.activeAudio = null;
+    }
+    if (this.activeAudioUrl && this.env.revokeObjectURL) {
+      try {
+        this.env.revokeObjectURL(this.activeAudioUrl);
+      } catch {
+        // ignore revoke errors
+      }
+      this.activeAudioUrl = null;
+    }
     try {
       this.env.speechSynthesis?.cancel();
     } catch {
