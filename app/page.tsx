@@ -715,52 +715,72 @@ export default function HomePage() {
     );
   };
 
-  useEffect(() => {
-    const activeTasks = messages
-      .filter(
-        (m) =>
-          m.computerProposal?.taskId &&
-          (m.computerProposal.status === "queued" ||
-            m.computerProposal.status === "running")
-      )
-      .map((m) => ({
-        messageId: m.id,
-        taskId: m.computerProposal!.taskId!,
-        status: m.computerProposal!.status,
-      }));
+  const activeComputerTaskKey = messages
+    .filter(
+      (m) =>
+        m.computerProposal?.taskId &&
+        (m.computerProposal.status === "queued" ||
+          m.computerProposal.status === "running")
+    )
+    .map((m) => `${m.id}:${m.computerProposal!.taskId!}`)
+    .join("|");
 
-    if (activeTasks.length === 0) return;
+  useEffect(() => {
+    if (!activeComputerTaskKey) return;
+
+    const activeTasks = activeComputerTaskKey.split("|").map((entry) => {
+      const sep = entry.indexOf(":");
+      return {
+        messageId: entry.slice(0, sep),
+        taskId: entry.slice(sep + 1),
+      };
+    });
 
     let cancelled = false;
+    let inFlight = false;
+    let pollCount = 0;
+    const maxPolls = 60;
+
     const pollOnce = async () => {
-      for (const item of activeTasks) {
-        if (cancelled) return;
-        const live = await fetchComputerTaskStatus({ taskId: item.taskId });
-        if (cancelled || !live) continue;
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id !== item.messageId || !m.computerProposal) return m;
-            if (
-              m.computerProposal.status === live.status &&
-              m.computerProposal.abortCode === live.abortCode
-            ) {
-              return m;
-            }
-            return {
-              ...m,
-              computerProposal: {
-                ...m.computerProposal,
-                status: live.status,
-                abortCode: live.abortCode,
-              },
-            };
-          })
-        );
+      if (cancelled || inFlight || pollCount >= maxPolls) return;
+      inFlight = true;
+      pollCount += 1;
+      try {
+        for (const item of activeTasks) {
+          if (cancelled) return;
+          const live = await fetchComputerTaskStatus({ taskId: item.taskId });
+          if (cancelled || !live) continue;
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== item.messageId || !m.computerProposal) return m;
+              if (
+                m.computerProposal.status === live.status &&
+                m.computerProposal.abortCode === live.abortCode
+              ) {
+                return m;
+              }
+              return {
+                ...m,
+                computerProposal: {
+                  ...m.computerProposal,
+                  status: live.status,
+                  abortCode: live.abortCode,
+                },
+              };
+            })
+          );
+        }
+      } finally {
+        inFlight = false;
       }
     };
 
     void pollOnce();
     const timer = setInterval(() => {
+      if (pollCount >= maxPolls) {
+        clearInterval(timer);
+        return;
+      }
       void pollOnce();
     }, 4_000);
 
@@ -768,7 +788,7 @@ export default function HomePage() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [messages]);
+  }, [activeComputerTaskKey]);
 
   const handleMeetingSaved = (
     newMemories: MemoryItem[],
