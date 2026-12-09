@@ -13,12 +13,21 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentStatusCard } from "@/components/AgentStatusCard";
+import { BootSequenceOverlay } from "@/components/BootSequenceOverlay";
 import { MeetingModeModal } from "@/components/MeetingModeModal";
 import { MessageRenderer } from "@/components/MessageRenderer";
 import { MorningBriefModal } from "@/components/MorningBriefModal";
 import { PwaRegistrar } from "@/components/PwaRegistrar";
 import { type CoreState, UltronCore } from "@/components/UltronCore";
 import { UltronNav } from "@/components/UltronNav";
+import {
+  type BootReadinessReport,
+  createCheckingBootReport,
+  markBootSequenceCompleted,
+  prefersReducedMotion,
+  runBootReadinessChecks,
+  shouldRunBootSequence,
+} from "@/lib/client/boot-readiness";
 import {
   type ComputerProposalUiState,
   fetchComputerTaskStatus,
@@ -70,6 +79,11 @@ export default function HomePage() {
   const [computerUiByMsgId, setComputerUiByMsgId] = useState<
     Record<string, ComputerProposalUiState>
   >({});
+  const [bootVisible, setBootVisible] = useState(false);
+  const [bootReport, setBootReport] = useState<BootReadinessReport>(() =>
+    createCheckingBootReport(0)
+  );
+  const [reducedMotion, setReducedMotion] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const memoriesRef = useRef<MemoryItem[]>(memories);
@@ -78,6 +92,8 @@ export default function HomePage() {
   const isThinkingRef = useRef<boolean>(isThinking);
   const chatHydratedRef = useRef<boolean>(false);
   const inFlightComputerRef = useRef<Set<string>>(new Set());
+  const bootInitStartedRef = useRef<boolean>(false);
+  const bootTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     memoriesRef.current = memories;
@@ -166,29 +182,73 @@ export default function HomePage() {
         chatHydratedRef.current = true;
       });
 
-    fetch("/api/auth/google/status")
-      .then((r) => r.json())
-      .then((st) => {
-        if (active) {
-          setGoogleStatus(st);
-        }
-      })
-      .catch(() => undefined);
+    const shouldBoot = shouldRunBootSequence();
+    const isReduced = prefersReducedMotion();
+    if (shouldBoot && !bootInitStartedRef.current) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setReducedMotion(isReduced);
+        setBootReport(createCheckingBootReport());
+        setBootVisible(true);
+      });
+    }
 
-    fetch("/api/health")
-      .then((r) => r.json())
-      .then((h) => {
-        if (active && !h.aiConfigured && !h.geminiConfigured) {
-          setApiBanner(
-            "GROQ_API_KEY and GEMINI_API_KEY are missing in .env.local. Add at least one to activate Ultron's brain."
-          );
-        }
-      })
-      .catch(() => undefined);
+    if (!bootInitStartedRef.current) {
+      bootInitStartedRef.current = true;
+      runBootReadinessChecks()
+        .then(({ report, healthPayload, googlePayload }) => {
+          if (!active) return;
+          if (googlePayload) {
+            setGoogleStatus(googlePayload);
+          }
+          if (
+            healthPayload &&
+            !healthPayload.aiConfigured &&
+            !healthPayload.geminiConfigured
+          ) {
+            setApiBanner(
+              "GROQ_API_KEY and GEMINI_API_KEY are missing in .env.local. Add at least one to activate Ultron's brain."
+            );
+          }
+          setBootReport(report);
+          if (shouldBoot) {
+            markBootSequenceCompleted();
+            const delayMs = isReduced
+              ? 150
+              : report.overallState === "ONLINE"
+                ? 550
+                : 1_400;
+            bootTimerRef.current = setTimeout(() => {
+              if (active) {
+                setBootVisible(false);
+              }
+            }, delayMs);
+          }
+        })
+        .catch(() => {
+          if (active && shouldBoot) {
+            markBootSequenceCompleted();
+            setBootVisible(false);
+          }
+        });
+    }
 
     return () => {
       active = false;
+      if (bootTimerRef.current) {
+        clearTimeout(bootTimerRef.current);
+        bootTimerRef.current = null;
+      }
     };
+  }, []);
+
+  const handleDismissBoot = useCallback(() => {
+    if (bootTimerRef.current) {
+      clearTimeout(bootTimerRef.current);
+      bootTimerRef.current = null;
+    }
+    markBootSequenceCompleted();
+    setBootVisible(false);
   }, []);
 
   useEffect(() => {
@@ -856,6 +916,13 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen flex-col">
+      {bootVisible && (
+        <BootSequenceOverlay
+          report={bootReport}
+          reducedMotion={reducedMotion}
+          onDismiss={handleDismissBoot}
+        />
+      )}
       <PwaRegistrar />
       <UltronNav
         muted={muted}
