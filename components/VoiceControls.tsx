@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { isLikelyFemaleVoice } from "@/lib/client/voice/engine";
 import type { TtsProviderPreference } from "@/lib/client/voice/tts-providers";
 import type { VoiceEngineSnapshot, VoiceSettings } from "@/lib/client/voice/types";
 
@@ -22,7 +23,10 @@ export function VoiceStatusBar(props: {
   onEndConversation: () => void;
   onStopSpeaking: () => void;
   onUpdateSettings: (patch: Partial<VoiceSettings>) => void;
-  onAuditionVoice?: (scriptType?: "primary" | "warning") => void;
+  onAuditionVoice?: (
+    scriptType?: "primary" | "warning" | "introduction",
+    candidateId?: string | null
+  ) => void;
 }) {
   const {
     snapshot,
@@ -34,6 +38,10 @@ export function VoiceStatusBar(props: {
     onAuditionVoice,
   } = props;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [auditionScript, setAuditionScript] = useState<
+    "primary" | "warning" | "introduction"
+  >("primary");
+  const maleBrowserVoices = snapshot.voices.filter((v) => !isLikelyFemaleVoice(v));
 
   const isListening = snapshot.state === "LISTENING";
   const isSpeaking = snapshot.state === "SPEAKING";
@@ -246,8 +254,8 @@ export function VoiceStatusBar(props: {
                 disabled={!snapshot.capabilities.synthesisSupported}
                 className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
               >
-                <option value="">Auto (Calm English)</option>
-                {snapshot.voices.map((v) => (
+                <option value="">Auto (Calm Male English)</option>
+                {maleBrowserVoices.map((v) => (
                   <option key={v.voiceURI} value={v.voiceURI}>
                     {v.name} ({v.lang})
                   </option>
@@ -302,7 +310,104 @@ export function VoiceStatusBar(props: {
                 Allow barge-in interruption (best-effort)
               </span>
             </label>
+            <label className="flex items-center gap-2 pt-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={snapshot.settings.audioMastering}
+                onChange={(e) =>
+                  onUpdateSettings({ audioMastering: e.target.checked })
+                }
+                className="accent-[#00e5ff]"
+              />
+              <span className="text-[11px] text-zinc-300">
+                Subtle voice mastering (warmth &amp; leveling)
+              </span>
+            </label>
           </div>
+
+          {snapshot.piperCandidates.length > 0 && (
+            <div className="mt-3 border-t border-white/10 pt-2.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-zinc-200">
+                  Local British Male Voice Candidates
+                </span>
+                <div className="flex items-center gap-1 text-[10px]">
+                  {(
+                    [
+                      ["primary", "Normal"],
+                      ["warning", "Warning"],
+                      ["introduction", "Intro"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setAuditionScript(key)}
+                      className={`rounded px-2 py-0.5 cursor-pointer border ${
+                        auditionScript === key
+                          ? "border-[#00e5ff]/60 bg-[#00e5ff]/15 text-[#00e5ff]"
+                          : "border-white/10 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {snapshot.piperCandidates.map((cand) => {
+                  const isSelected =
+                    (snapshot.settings.piperCandidateId ||
+                      "northern_english_male") === cand.id;
+                  return (
+                    <div
+                      key={cand.id}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                        isSelected
+                          ? "border-[#00e5ff]/50 bg-[#00e5ff]/10"
+                          : "border-white/10 bg-black/40"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-zinc-100 truncate">
+                          {cand.label}
+                        </div>
+                        <div className="text-[10px] text-zinc-400">
+                          {cand.accent} &bull; {cand.license}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onAuditionVoice && (
+                          <button
+                            type="button"
+                            disabled={!cand.available}
+                            onClick={() => onAuditionVoice(auditionScript, cand.id)}
+                            className="rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
+                          >
+                            Audition
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!cand.available || isSelected}
+                          onClick={() =>
+                            onUpdateSettings({ piperCandidateId: cand.id })
+                          }
+                          className={`rounded px-2 py-0.5 text-[10px] cursor-pointer disabled:cursor-default ${
+                            isSelected
+                              ? "border border-[#00e5ff]/50 bg-[#00e5ff]/20 text-[#00e5ff]"
+                              : "border border-white/15 bg-black/60 text-zinc-300 hover:text-white disabled:opacity-40"
+                          }`}
+                        >
+                          {isSelected ? "Active" : "Select"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {onAuditionVoice && (
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-2.5">
@@ -312,7 +417,7 @@ export function VoiceStatusBar(props: {
                 disabled={!snapshot.capabilities.synthesisSupported}
                 className="rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-3 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/20 cursor-pointer disabled:opacity-40"
               >
-                Audition Voice
+                Audition Active Voice
               </button>
               <button
                 type="button"
@@ -321,6 +426,14 @@ export function VoiceStatusBar(props: {
                 className="rounded-lg border border-white/15 bg-white/5 px-3 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
               >
                 Audition Warning
+              </button>
+              <button
+                type="button"
+                onClick={() => onAuditionVoice("introduction")}
+                disabled={!snapshot.capabilities.synthesisSupported}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
+              >
+                Audition Intro
               </button>
             </div>
           )}

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { UltronVoiceEngine } from "@/lib/client/voice/engine";
+import {
+  UltronVoiceEngine,
+  isLikelyFemaleVoice,
+  selectPreferredEnglishVoice,
+} from "@/lib/client/voice/engine";
 import {
   ULTRON_AUDITION_SCRIPTS,
   probeTtsProviders,
@@ -20,6 +24,10 @@ import {
   getLocalPiperStatus,
   synthesizeLocalPiperWav,
 } from "@/lib/server/tts/local-piper";
+import {
+  PIPER_VOICE_CANDIDATES,
+  getPiperCandidateSpec,
+} from "@/lib/server/tts/voice-candidates";
 
 test("Local Piper: reports unavailable when binary or model is missing and succeeds when present", async () => {
   const missingBin = await getLocalPiperStatus(
@@ -351,5 +359,157 @@ test("UltronVoiceEngine: falls back to browser speechSynthesis when local Piper 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(spokenUtterances.length, 1);
   assert.equal(spokenUtterances[0].pitch, 0.85);
+  engine.dispose();
+});
+
+test("Candidate selection: multi-speaker British male candidates pass speaker ID, tuned params, and mastering", async () => {
+  assert.ok(PIPER_VOICE_CANDIDATES.length >= 4);
+  const spec = getPiperCandidateSpec("aru_05");
+  assert.equal(spec.id, "aru_05");
+  assert.equal(spec.speakerId, 7);
+  assert.match(spec.license, /CC BY 4\.0/);
+
+  let capturedArgs: string[] = [];
+  let masteredPath = "";
+  const fakeWav = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(64, 1)]);
+
+  const result = await synthesizeLocalPiperWav(ULTRON_AUDITION_SCRIPTS.introduction, {
+    candidateId: "aru_05",
+    mastering: true,
+    deps: {
+      access: async () => {},
+      runPiper: async ({ cliArgs }) => {
+        capturedArgs = cliArgs;
+      },
+      runMastering: async ({ wavPath }) => {
+        masteredPath = wavPath;
+      },
+      readFile: async () => fakeWav,
+      unlink: async () => {},
+    },
+  });
+
+  assert.equal(result.voiceId, "aru_05");
+  assert.ok(capturedArgs.includes("--speaker"));
+  assert.ok(capturedArgs.includes("7"));
+  assert.ok(capturedArgs.includes("--noise_scale"));
+  assert.ok(capturedArgs.includes(String(spec.noiseScale)));
+  assert.ok(masteredPath.endsWith(".wav"));
+});
+
+test("Male-only fallback enforcement: never selects a female browser voice", async () => {
+  const femaleOnlyVoices = [
+    { voiceURI: "samantha", name: "Samantha", lang: "en-US", default: true },
+    { voiceURI: "libby", name: "Microsoft Libby Online", lang: "en-GB", default: false },
+  ];
+  assert.equal(isLikelyFemaleVoice(femaleOnlyVoices[0]), true);
+  assert.equal(selectPreferredEnglishVoice(femaleOnlyVoices, "samantha"), null);
+
+  const mixedVoices = [
+    ...femaleOnlyVoices,
+    { voiceURI: "daniel", name: "Daniel", lang: "en-GB", default: false },
+  ];
+  assert.equal(selectPreferredEnglishVoice(mixedVoices, "samantha")?.voiceURI, "daniel");
+
+  let spoke = false;
+  const engine = new UltronVoiceEngine({
+    env: {
+      speechSynthesis: {
+        speaking: false,
+        getVoices: () => femaleOnlyVoices,
+        speak: () => {
+          spoke = true;
+        },
+        cancel: () => {},
+      },
+      SpeechSynthesisUtterance: class implements SpeechSynthesisUtteranceLike {
+        text = "";
+        lang = "en-GB";
+        rate = 1;
+        volume = 1;
+        pitch = 1;
+        voice: unknown = null;
+        onstart: (() => void) | null = null;
+        onend: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+      },
+    },
+    onSubmitTranscript: () => {},
+  });
+
+  engine.speakResponse("System check, Sir.");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(spoke, false);
+  assert.match(engine.getSnapshot().error || "", /No male browser fallback voice/i);
+  engine.dispose();
+});
+
+test("Audition candidate: auditionVoice sends requested candidateId without overwriting default", async () => {
+  const posted: Array<{ candidateId?: string; text: string }> = [];
+  const engine = new UltronVoiceEngine({
+    env: {
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        if (init?.method === "GET" && url.endsWith("/api/tts")) {
+          return new Response(JSON.stringify({ available: false }), { status: 200 });
+        }
+        if (init?.method === "GET" && url.endsWith("/api/tts/local")) {
+          return new Response(
+            JSON.stringify({
+              available: true,
+              provider: "piper_local",
+              candidates: [
+                {
+                  id: "northern_english_male",
+                  label: "ULTRON Northern Baseline",
+                  accent: "Northern",
+                  description: "Baseline",
+                  license: "MIT",
+                  available: true,
+                },
+                {
+                  id: "aru_05",
+                  label: "ULTRON Refined RP Baritone (ARU-05)",
+                  accent: "Near-RP",
+                  description: "RP",
+                  license: "CC BY 4.0",
+                  available: true,
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        const body = JSON.parse(String(init?.body || "{}"));
+        posted.push({ candidateId: body.candidateId, text: body.text });
+        return new Response(new Blob(["RIFF_WAV"], { type: "audio/wav" }), { status: 200 });
+      },
+      createObjectURL: () => "blob:mock-audition",
+      revokeObjectURL: () => {},
+      createAudio: () => {
+        const p: AudioPlayerLike = {
+          volume: 1,
+          src: "blob:mock-audition",
+          onplay: null,
+          onended: null,
+          onerror: null,
+          play: async () => {
+            p.onplay?.();
+            p.onended?.();
+          },
+          pause: () => {},
+        };
+        return p;
+      },
+    },
+    onSubmitTranscript: () => {},
+  });
+
+  await engine.refreshTtsProviders();
+  engine.auditionVoice("introduction", "aru_05");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(posted[0]?.candidateId, "aru_05");
+  assert.equal(posted[0]?.text, ULTRON_AUDITION_SCRIPTS.introduction);
+  assert.equal(engine.getSnapshot().settings.piperCandidateId, null);
   engine.dispose();
 });

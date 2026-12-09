@@ -1,12 +1,22 @@
 export type TtsProviderId = "elevenlabs" | "piper_local" | "browser_fallback";
 export type TtsProviderPreference = "auto" | TtsProviderId;
 
+export interface PiperCandidateOption {
+  id: string;
+  label: string;
+  accent: string;
+  description: string;
+  license: string;
+  available: boolean;
+}
+
 export interface TtsProviderStatus {
   provider: TtsProviderId;
   available: boolean;
   label: string;
   voiceLabel: string;
   reason?: string;
+  candidates?: PiperCandidateOption[];
 }
 
 export const ULTRON_AUDITION_SCRIPTS = {
@@ -14,6 +24,8 @@ export const ULTRON_AUDITION_SCRIPTS = {
     "Good evening, Sir. All systems are standing by. I've completed the requested analysis. There are three matters requiring your attention. Shall I proceed?",
   warning:
     "Sir, the requested operation cannot proceed. The required system is currently unavailable.",
+  introduction:
+    "I am ULTRON. Your systems are under my supervision. Tell me what requires your attention, Sir.",
 } as const;
 
 export function splitSpeechChunks(text: string, maxChunkLength = 260): string[] {
@@ -120,6 +132,7 @@ export async function probeTtsProviders(
         : piperRes?.available
           ? undefined
           : "Local Piper TTS is not available on this host.",
+    candidates: Array.isArray(piperRes?.candidates) ? piperRes.candidates : [],
   };
 
   const browserStatus: TtsProviderStatus = {
@@ -176,13 +189,23 @@ export async function synthesizeRemoteAudioBlob(
   text: string,
   rate: number,
   signal: AbortSignal,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options?: { candidateId?: string | null; mastering?: boolean }
 ): Promise<Blob> {
   const endpoint = provider === "elevenlabs" ? "/api/tts" : "/api/tts/local";
+  const payload =
+    provider === "piper_local"
+      ? {
+          text,
+          rate,
+          candidateId: options?.candidateId || undefined,
+          mastering: options?.mastering ?? true,
+        }
+      : { text, rate };
   const res = await fetchFn(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, rate }),
+    body: JSON.stringify(payload),
     signal,
   });
 

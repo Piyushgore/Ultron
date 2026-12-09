@@ -50,8 +50,14 @@ export async function POST(request: Request) {
     }
 
     const rate = typeof body?.rate === "number" ? body.rate : undefined;
+    const candidateId =
+      typeof body?.candidateId === "string" ? body.candidateId : undefined;
+    const mastering =
+      typeof body?.mastering === "boolean" ? body.mastering : true;
     const { audio, voiceId } = await synthesizeLocalPiperWav(rawText, {
       rate,
+      candidateId,
+      mastering,
       signal: request.signal,
     });
 

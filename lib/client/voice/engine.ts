@@ -80,6 +80,13 @@ export function detectVoiceCapabilities(
   };
 }
 
+const FEMALE_VOICE_NAME_PATTERN =
+  /\b(female|woman|girl|samantha|karen|zira|aria|jenny|cori|alba|libby|sonia|maisie|hazel|susan|kate|serena|martha|victoria|alice|fiona|moira|tessa|veena|sara|emma|amy|joanna|kendra|kimberly|salli|ivy|olivia|chloe|ava|mia|sophia|emily|nanami|haruka)\b/i;
+
+export function isLikelyFemaleVoice(voice: SpeechSynthesisVoiceLike): boolean {
+  return FEMALE_VOICE_NAME_PATTERN.test(`${voice.name} ${voice.voiceURI}`);
+}
+
 export function selectPreferredEnglishVoice(
   voices: SpeechSynthesisVoiceLike[],
   preferredURI: string | null
@@ -87,19 +94,37 @@ export function selectPreferredEnglishVoice(
   if (!voices || voices.length === 0) {
     return null;
   }
+  const maleEligible = voices.filter((v) => !isLikelyFemaleVoice(v));
+  if (maleEligible.length === 0) {
+    return null;
+  }
   if (preferredURI) {
-    const exact = voices.find((v) => v.voiceURI === preferredURI);
+    const exact = maleEligible.find((v) => v.voiceURI === preferredURI);
     if (exact) return exact;
   }
-  const naturalEnglish = voices.find(
+  const britishMale = maleEligible.find(
+    (v) =>
+      /^en[-_]gb\b/i.test(v.lang) &&
+      /\b(daniel|george|arthur|oliver|thomas|alfie|ryan|brian|male|natural|google)\b/i.test(
+        v.name
+      )
+  );
+  if (britishMale) return britishMale;
+
+  const naturalMaleEnglish = maleEligible.find(
     (v) =>
       /^en[-_]/i.test(v.lang) &&
-      /\b(natural|google|samantha|daniel|karen|rishi|zira|aria|guy)\b/i.test(v.name)
+      /\b(daniel|george|arthur|oliver|thomas|alfie|ryan|brian|rishi|guy|male|natural|google)\b/i.test(
+        v.name
+      )
   );
-  if (naturalEnglish) return naturalEnglish;
+  if (naturalMaleEnglish) return naturalMaleEnglish;
 
-  const anyEnglish = voices.find((v) => /^en(?:[-_]|$)/i.test(v.lang));
-  return anyEnglish || voices[0] || null;
+  const anyBritish = maleEligible.find((v) => /^en[-_]gb\b/i.test(v.lang));
+  if (anyBritish) return anyBritish;
+
+  const anyEnglish = maleEligible.find((v) => /^en(?:[-_]|$)/i.test(v.lang));
+  return anyEnglish || maleEligible[0] || null;
 }
 
 export class UltronVoiceEngine {
@@ -180,6 +205,7 @@ export class UltronVoiceEngine {
       capabilities,
       voices: [],
       ttsProviders: initialProviders,
+      piperCandidates: [],
       activeTtsProvider: initialActive?.provider ?? null,
       activeTtsVoiceLabel:
         initialActive?.voiceLabel ?? "No TTS Provider Available",
@@ -193,6 +219,8 @@ export class UltronVoiceEngine {
         lang: params.initialSettings?.lang ?? "en-IN",
         ttsProviderPreference:
           params.initialSettings?.ttsProviderPreference ?? "auto",
+        piperCandidateId: params.initialSettings?.piperCandidateId ?? null,
+        audioMastering: params.initialSettings?.audioMastering ?? true,
       },
     };
 
@@ -292,10 +320,20 @@ export class UltronVoiceEngine {
       synthesisSupported: Boolean(active),
     };
 
+    const piperCandidates = piperStatus?.candidates ?? [];
+    const selectedCandidate = piperCandidates.find(
+      (c) => c.id === this.snapshot.settings.piperCandidateId && c.available
+    );
+    const activeVoiceLabel =
+      active?.provider === "piper_local" && selectedCandidate
+        ? selectedCandidate.label
+        : (active?.voiceLabel ?? "No TTS Provider Available");
+
     this.emit({
       ttsProviders: statuses,
+      piperCandidates,
       activeTtsProvider: active?.provider ?? null,
-      activeTtsVoiceLabel: active?.voiceLabel ?? "No TTS Provider Available",
+      activeTtsVoiceLabel: activeVoiceLabel,
       ttsAvailabilityReason: reason,
       capabilities: nextCapabilities,
       state:
@@ -328,10 +366,17 @@ export class UltronVoiceEngine {
       this.snapshot.ttsProviders,
       next.ttsProviderPreference
     );
+    const selectedCandidate = this.snapshot.piperCandidates.find(
+      (c) => c.id === next.piperCandidateId && c.available
+    );
+    const activeVoiceLabel =
+      active?.provider === "piper_local" && selectedCandidate
+        ? selectedCandidate.label
+        : (active?.voiceLabel ?? "No TTS Provider Available");
     this.emit({
       settings: next,
       activeTtsProvider: active?.provider ?? null,
-      activeTtsVoiceLabel: active?.voiceLabel ?? "No TTS Provider Available",
+      activeTtsVoiceLabel: activeVoiceLabel,
     });
   }
 
@@ -775,12 +820,21 @@ export class UltronVoiceEngine {
     }
   }
 
-  auditionVoice(scriptType: "primary" | "warning" = "primary"): void {
+  auditionVoice(
+    scriptType: "primary" | "warning" | "introduction" = "primary",
+    candidateId?: string | null
+  ): void {
     const script = ULTRON_AUDITION_SCRIPTS[scriptType];
-    this.speakResponse(script, { forceSpeak: true });
+    this.speakResponse(script, {
+      forceSpeak: true,
+      candidateId,
+    });
   }
 
-  speakResponse(rawText: string, options?: { forceSpeak?: boolean }): void {
+  speakResponse(
+    rawText: string,
+    options?: { forceSpeak?: boolean; candidateId?: string | null }
+  ): void {
     if (this.disposed) return;
     const spokenText = prepareSpokenText(rawText);
     const active = selectActiveTtsProvider(
@@ -804,11 +858,29 @@ export class UltronVoiceEngine {
     }
 
     if (
+      options?.candidateId &&
+      this.snapshot.piperCandidates.some((c) => c.id === options.candidateId && c.available) &&
+      this.env.fetchFn &&
+      this.env.createAudio
+    ) {
+      void this.speakWithAudioProvider(
+        "piper_local",
+        spokenText,
+        options.candidateId
+      );
+      return;
+    }
+
+    if (
       (active?.provider === "elevenlabs" || active?.provider === "piper_local") &&
       this.env.fetchFn &&
       this.env.createAudio
     ) {
-      void this.speakWithAudioProvider(active.provider, spokenText);
+      void this.speakWithAudioProvider(
+        active.provider,
+        spokenText,
+        this.snapshot.settings.piperCandidateId
+      );
       return;
     }
 
@@ -817,7 +889,8 @@ export class UltronVoiceEngine {
 
   private async speakWithAudioProvider(
     provider: "elevenlabs" | "piper_local",
-    spokenText: string
+    spokenText: string,
+    candidateId?: string | null
   ): Promise<void> {
     this.stopSpeakingInternal();
     const speakSid = this.speakingSessionId;
@@ -844,7 +917,11 @@ export class UltronVoiceEngine {
           chunk,
           this.snapshot.settings.rate,
           controller.signal,
-          this.env.fetchFn!
+          this.env.fetchFn!,
+          {
+            candidateId,
+            mastering: this.snapshot.settings.audioMastering,
+          }
         );
 
         if (
@@ -1020,6 +1097,19 @@ export class UltronVoiceEngine {
       voices,
       this.snapshot.settings.voiceURI
     );
+    if (voices.length > 0 && !chosen) {
+      this.currentSpokenText = "";
+      if (this.snapshot.continuousActive) {
+        this.startRecognitionSession({ mode: "continuous" });
+      } else {
+        this.emit({
+          state: "IDLE",
+          error:
+            "No male browser fallback voice is available; text response remains in chat.",
+        });
+      }
+      return;
+    }
     if (chosen) {
       utterance.voice = chosen;
     }

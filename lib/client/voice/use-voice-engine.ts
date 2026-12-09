@@ -20,6 +20,7 @@ const INITIAL_SSR_SNAPSHOT: VoiceEngineSnapshot = {
   },
   voices: [],
   ttsProviders: [],
+  piperCandidates: [],
   activeTtsProvider: null,
   activeTtsVoiceLabel: "Checking Voice Provider...",
   ttsAvailabilityReason: null,
@@ -31,6 +32,8 @@ const INITIAL_SSR_SNAPSHOT: VoiceEngineSnapshot = {
     interruptOnSpeech: true,
     lang: "en-IN",
     ttsProviderPreference: "auto",
+    piperCandidateId: null,
+    audioMastering: true,
   },
 };
 
@@ -125,8 +128,10 @@ export function useVoiceEngine(params: {
     []
   );
   const auditionVoice = useCallback(
-    (scriptType: "primary" | "warning" = "primary") =>
-      engineRef.current?.auditionVoice(scriptType),
+    (
+      scriptType: "primary" | "warning" | "introduction" = "primary",
+      candidateId?: string | null
+    ) => engineRef.current?.auditionVoice(scriptType, candidateId),
     []
   );
   const refreshTtsProviders = useCallback(

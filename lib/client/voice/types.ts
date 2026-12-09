@@ -1,4 +1,5 @@
 import type {
+  PiperCandidateOption,
   TtsProviderId,
   TtsProviderPreference,
   TtsProviderStatus,
@@ -38,6 +39,8 @@ export interface VoiceSettings {
   interruptOnSpeech: boolean;
   lang: string;
   ttsProviderPreference: TtsProviderPreference;
+  piperCandidateId: string | null;
+  audioMastering: boolean;
 }
 
 export interface VoiceEngineSnapshot {
@@ -51,6 +54,7 @@ export interface VoiceEngineSnapshot {
   capabilities: VoiceCapabilities;
   voices: VoiceOption[];
   ttsProviders: TtsProviderStatus[];
+  piperCandidates: PiperCandidateOption[];
   activeTtsProvider: TtsProviderId | null;
   activeTtsVoiceLabel: string;
   ttsAvailabilityReason: string | null;
