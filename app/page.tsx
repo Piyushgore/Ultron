@@ -21,6 +21,7 @@ import { type CoreState, UltronCore } from "@/components/UltronCore";
 import { UltronNav } from "@/components/UltronNav";
 import {
   type ComputerProposalUiState,
+  fetchComputerTaskStatus,
   isComputerProposalExpired,
   submitComputerProposalApproval,
 } from "@/lib/client/computer-proposal-client";
@@ -713,6 +714,61 @@ export default function HomePage() {
       )
     );
   };
+
+  useEffect(() => {
+    const activeTasks = messages
+      .filter(
+        (m) =>
+          m.computerProposal?.taskId &&
+          (m.computerProposal.status === "queued" ||
+            m.computerProposal.status === "running")
+      )
+      .map((m) => ({
+        messageId: m.id,
+        taskId: m.computerProposal!.taskId!,
+        status: m.computerProposal!.status,
+      }));
+
+    if (activeTasks.length === 0) return;
+
+    let cancelled = false;
+    const pollOnce = async () => {
+      for (const item of activeTasks) {
+        if (cancelled) return;
+        const live = await fetchComputerTaskStatus({ taskId: item.taskId });
+        if (cancelled || !live) continue;
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== item.messageId || !m.computerProposal) return m;
+            if (
+              m.computerProposal.status === live.status &&
+              m.computerProposal.abortCode === live.abortCode
+            ) {
+              return m;
+            }
+            return {
+              ...m,
+              computerProposal: {
+                ...m.computerProposal,
+                status: live.status,
+                abortCode: live.abortCode,
+              },
+            };
+          })
+        );
+      }
+    };
+
+    void pollOnce();
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 4_000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [messages]);
 
   const handleMeetingSaved = (
     newMemories: MemoryItem[],

@@ -145,9 +145,11 @@ export interface ComputerProposal {
     | "completed"
     | "failed"
     | "aborted"
+    | "expired"
     | "outcome_unknown"
     | "cancelled";
   taskId?: string;
+  abortCode?: string;
   proposalToken?: string;
   proposalExpiresAt?: number;
 }

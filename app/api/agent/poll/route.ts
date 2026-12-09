@@ -19,6 +19,14 @@ export async function handleAgentPoll(
     nowMs?: number;
   }
 ) {
+  if (process.env.VERCEL_ENV === "preview") {
+    console.info("[poll-route-diag] request_received", {
+      vercelEnv: process.env.VERCEL_ENV,
+      vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
+      path: new URL(request.url).pathname,
+    });
+  }
+
   const auth = await authenticateAgentRoute<{
     agentId?: string;
     sweepQueue?: boolean;

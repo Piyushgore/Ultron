@@ -421,6 +421,29 @@ export function MessageRenderer(props: {
                     Queued
                   </span>
                 )}
+                {message.computerProposal.status === "running" && (
+                  <span className="inline-flex items-center gap-1 text-[#00e5ff]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Running
+                  </span>
+                )}
+                {message.computerProposal.status === "completed" && (
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Completed
+                  </span>
+                )}
+                {(message.computerProposal.status === "failed" ||
+                  message.computerProposal.status === "aborted" ||
+                  message.computerProposal.status === "expired" ||
+                  message.computerProposal.status === "outcome_unknown") && (
+                  <span className="inline-flex items-center gap-1 text-rose-400">
+                    <XCircle className="h-3.5 w-3.5" />
+                    {message.computerProposal.status === "outcome_unknown"
+                      ? "Outcome Unknown"
+                      : message.computerProposal.status}
+                  </span>
+                )}
                 {(props.computerUiState?.rejected ||
                   message.computerProposal.status === "cancelled") && (
                   <span className="inline-flex items-center gap-1 text-zinc-400">
@@ -451,10 +474,30 @@ export function MessageRenderer(props: {
               </ol>
 
               {message.computerProposal.taskId &&
-                message.computerProposal.status === "queued" && (
-                  <p className="font-mono text-[11px] text-emerald-300">
-                    Task queued: {message.computerProposal.taskId}
-                  </p>
+                message.computerProposal.status !== "pending_approval" &&
+                message.computerProposal.status !== "cancelled" && (
+                  <div
+                    className={`font-mono text-[11px] ${
+                      message.computerProposal.status === "failed" ||
+                      message.computerProposal.status === "aborted" ||
+                      message.computerProposal.status === "expired" ||
+                      message.computerProposal.status === "outcome_unknown"
+                        ? "text-rose-300"
+                        : message.computerProposal.status === "running"
+                          ? "text-[#00e5ff]"
+                          : "text-emerald-300"
+                    }`}
+                  >
+                    <p>
+                      Task {message.computerProposal.status.replace("_", " ")}:{" "}
+                      {message.computerProposal.taskId}
+                    </p>
+                    {message.computerProposal.abortCode && (
+                      <p className="mt-0.5 text-rose-200">
+                        Reason: {message.computerProposal.abortCode}
+                      </p>
+                    )}
+                  </div>
                 )}
             </div>
 

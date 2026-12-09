@@ -197,3 +197,76 @@ export async function submitComputerProposalApproval(params: {
     params.inFlightIds.delete(params.messageId);
   }
 }
+
+export interface ComputerTaskLiveStatus {
+  found: boolean;
+  status: ComputerProposal["status"];
+  abortCode?: string;
+  terminal: boolean;
+}
+
+export function mapTaskMetaStatusToProposalStatus(
+  rawStatus: string | undefined
+): ComputerProposal["status"] {
+  switch (rawStatus) {
+    case "queued":
+      return "queued";
+    case "leased":
+    case "running":
+      return "running";
+    case "completed":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "aborted":
+      return "aborted";
+    case "expired":
+      return "expired";
+    case "outcome_unknown":
+      return "outcome_unknown";
+    default:
+      return "queued";
+  }
+}
+
+export async function fetchComputerTaskStatus(params: {
+  taskId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ComputerTaskLiveStatus | null> {
+  const fetchFn = params.fetchImpl || fetch;
+  try {
+    const res = await fetchFn(
+      `/api/computer/status?taskId=${encodeURIComponent(params.taskId)}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      taskMeta?: {
+        status?: string;
+        abortCode?: string;
+      } | null;
+    };
+    if (!data.ok || !data.taskMeta) {
+      return null;
+    }
+    const status = mapTaskMetaStatusToProposalStatus(data.taskMeta.status);
+    const terminal =
+      status === "completed" ||
+      status === "failed" ||
+      status === "aborted" ||
+      status === "expired" ||
+      status === "outcome_unknown" ||
+      status === "cancelled";
+    return {
+      found: true,
+      status,
+      ...(data.taskMeta.abortCode ? { abortCode: data.taskMeta.abortCode } : {}),
+      terminal,
+    };
+  } catch {
+    return null;
+  }
+}

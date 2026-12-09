@@ -30,6 +30,10 @@ import {
 import { LocalStopLatch } from "@/agent/stop-state";
 import { deriveAgentStatusView } from "@/lib/client/agent-status-view";
 import {
+  fetchComputerTaskStatus,
+  mapTaskMetaStatusToProposalStatus,
+} from "@/lib/client/computer-proposal-client";
+import {
   getComputerKeyPrefix,
   validateComputerKeyPrefix,
   validatePreviewRequiredSecrets,
@@ -2128,4 +2132,114 @@ test("Preview queue diagnostics emit safe metadata for empty poll, enqueue, and 
     if (originalPrefix === undefined) delete process.env.ULTRON_CU_KEY_PREFIX;
     else process.env.ULTRON_CU_KEY_PREFIX = originalPrefix;
   }
+});
+
+test("Preview poll route entry diagnostic executes under Preview conditions without exposing secrets", async () => {
+  const originalEnv = process.env.VERCEL_ENV;
+  const originalSha = process.env.VERCEL_GIT_COMMIT_SHA;
+  const originalInfo = console.info;
+
+  const infoLogs: unknown[][] = [];
+  console.info = (...args: unknown[]) => {
+    infoLogs.push(args);
+  };
+
+  try {
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_SHA = "b00bc04";
+
+    const res = await handleAgentPoll(
+      new Request("https://preview.example.com/api/agent/poll", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong-token-value" },
+        body: "{}",
+      }),
+      {
+        redis: { set: async () => "OK" } as never,
+        authOverride: { agentToken: "expected-secret-token-value" },
+      }
+    );
+    assert.equal(res.status, 401);
+
+    const routeLog = infoLogs.find(
+      (entry) => entry[0] === "[poll-route-diag] request_received"
+    );
+    assert.ok(routeLog, "Expected [poll-route-diag] request_received to log in Preview");
+    assert.deepEqual(routeLog[1], {
+      vercelEnv: "preview",
+      vercelGitCommitSha: "b00bc04",
+      path: "/api/agent/poll",
+    });
+  } finally {
+    console.info = originalInfo;
+    if (originalEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalEnv;
+    if (originalSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+    else process.env.VERCEL_GIT_COMMIT_SHA = originalSha;
+  }
+});
+
+test("Approved proposal live status polling maps taskMeta transitions and abortCode without staying stuck on queued", async () => {
+  assert.equal(mapTaskMetaStatusToProposalStatus("queued"), "queued");
+  assert.equal(mapTaskMetaStatusToProposalStatus("leased"), "running");
+  assert.equal(mapTaskMetaStatusToProposalStatus("running"), "running");
+  assert.equal(mapTaskMetaStatusToProposalStatus("completed"), "completed");
+  assert.equal(mapTaskMetaStatusToProposalStatus("failed"), "failed");
+  assert.equal(mapTaskMetaStatusToProposalStatus("aborted"), "aborted");
+  assert.equal(mapTaskMetaStatusToProposalStatus("expired"), "expired");
+  assert.equal(mapTaskMetaStatusToProposalStatus("outcome_unknown"), "outcome_unknown");
+
+  const failedRes = await fetchComputerTaskStatus({
+    taskId: "cu-1796824379344-df84fd87",
+    fetchImpl: (async (url: RequestInfo | URL) => {
+      assert.equal(
+        String(url),
+        "/api/computer/status?taskId=cu-1796824379344-df84fd87"
+      );
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          taskMeta: {
+            taskId: "cu-1796824379344-df84fd87",
+            status: "failed",
+            abortCode: "APPROVAL_MAC_MISMATCH",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch,
+  });
+  assert.deepEqual(failedRes, {
+    found: true,
+    status: "failed",
+    abortCode: "APPROVAL_MAC_MISMATCH",
+    terminal: true,
+  });
+
+  const runningRes = await fetchComputerTaskStatus({
+    taskId: "cu-test-running",
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          taskMeta: { taskId: "cu-test-running", status: "leased" },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch,
+  });
+  assert.deepEqual(runningRes, {
+    found: true,
+    status: "running",
+    terminal: false,
+  });
+
+  const missingRes = await fetchComputerTaskStatus({
+    taskId: "cu-missing",
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ ok: true, taskMeta: null }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch,
+  });
+  assert.equal(missingRes, null);
 });
