@@ -70,6 +70,12 @@ import {
 } from "@/lib/server/computer/redis";
 import type { ComputerStep } from "@/lib/server/computer/types";
 
+const TEST_ED25519 = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+process.env.ULTRON_APPROVAL_PRIVATE_KEY = TEST_ED25519.privateKey;
+
 const AGENT_TOKEN = "agent-token-primary-32bytes-abcdef123456";
 const PREV_TOKEN = "agent-token-previous-32bytes-654321fedcba";
 const APPROVAL_SECRET =
@@ -1206,7 +1212,7 @@ test("Priority 1: /api/computer/propose requires signed proposal token, delibera
   });
   const signed = signApprovalPayload({
     payload,
-    approvalSecret: APPROVAL_SECRET,
+    approvalPrivateKey: TEST_ED25519.privateKey,
   });
   const malformedRes = verifyApprovalIntegrity({
     meta: {
@@ -1218,8 +1224,8 @@ test("Priority 1: /api/computer/propose requires signed proposal token, delibera
       approvalHash: "zzzz".repeat(16),
     },
     steps: payload.steps,
-    approvalMac: signed.approvalMac,
-    approvalSecret: APPROVAL_SECRET,
+    approvalSignature: signed.approvalSignature,
+    approvalPublicKey: TEST_ED25519.publicKey,
     nowMs: now,
   });
   assert.equal(malformedRes.valid, false);

@@ -479,6 +479,11 @@ export class UltronLocalAgent {
 
   async start(): Promise<void> {
     if (this.running) return;
+    if (!this.config.approvalPublicKey) {
+      throw new Error(
+        "ULTRON_APPROVAL_PUBLIC_KEY (or config.approvalPublicKey) is required to verify server-signed tasks."
+      );
+    }
     acquirePidLock(this.config.pidFilePath);
     this.pidLocked = true;
     this.running = true;
@@ -494,6 +499,9 @@ export class UltronLocalAgent {
       hotkeyReady,
       hotkeyStatus: this.hotkeyStatus,
       localStopActive: this.stopLatch.isStopped(),
+      approvalKeyId: this.config.approvalKeyId,
+      approvalKeyFingerprint: this.config.approvalKeyFingerprint || null,
+      approvalPublicKeySource: this.config.approvalPublicKeySource || "unset",
     });
 
     while (this.running) {

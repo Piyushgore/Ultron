@@ -26,7 +26,31 @@ When sharing one Upstash Redis database between Vercel **Production** and **Prev
   - `ULTRON_CU_KEY_PREFIX` (Preview only, e.g. `ultron:cu:preview`)
   - `ULTRON_AGENT_TOKEN` (Preview only)
   - `ULTRON_AGENT_TOKEN_PREVIOUS` (Preview only, optional rotation)
-  - `ULTRON_AGENT_APPROVAL_SECRET` (Preview only, 32+ chars)
+  - `ULTRON_AGENT_APPROVAL_SECRET` (Preview only, 32+ chars — server-only proposal token signing)
+  - `ULTRON_APPROVAL_PRIVATE_KEY` (Preview only, PKCS8 Ed25519 private key PEM — server-only task signing)
+  - `ULTRON_APPROVAL_KEY_ID` (optional, default `ed25519-v1`)
   - `ULTRON_VAULT_SECRET` / `ULTRON_VAULT_KEY` / `APP_SESSION_SECRET` (Preview only)
   - `ULTRON_ACCESS_PASSCODE` / `ULTRON_PASSCODE_HASH` (Preview only)
-- **Warning:** Never connect a Preview local agent (`~/.ultron-agent/config.json`) to Production `backendUrl` or Production `agentToken`, and never scope Preview to `ultron:cu`. Remember both environments still share the same Upstash monthly command quota.
+- **Warning:** Never connect a Preview local agent (`~/.ultron-agent/config.json`) to Production `backendUrl` or Production `agentToken`, and never scope Preview to `ultron:cu`. Never put `ULTRON_APPROVAL_PRIVATE_KEY` on the local machine; only `approvalPublicKey` belongs in `~/.ultron-agent/config.json`. Remember both environments still share the same Upstash monthly command quota.
+
+## Ed25519 Approval Key Generation & Rotation
+
+Generate a dedicated Ed25519 keypair (separate pairs for Preview and Production):
+
+```bash
+node -e '
+const crypto = require("node:crypto");
+const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+console.log("=== VERCEL SERVER ONLY: ULTRON_APPROVAL_PRIVATE_KEY ===");
+console.log(privateKey);
+console.log("=== LOCAL AGENT CONFIG: approvalPublicKey ===");
+console.log(publicKey);
+'
+```
+
+- **Server (Vercel Preview / Production):** Set `ULTRON_APPROVAL_PRIVATE_KEY` (literal newlines or `\n`-escaped) and optional `ULTRON_APPROVAL_KEY_ID` (default `ed25519-v1`).
+- **Local Agent (`~/.ultron-agent/config.json` or `ULTRON_APPROVAL_PUBLIC_KEY`):** Set `approvalPublicKey` to the SPKI public key PEM and `approvalKeyId` to match `ULTRON_APPROVAL_KEY_ID`.
+- **Rotation:** Generate a new keypair with a new `keyId` (e.g. `ed25519-v2`), update `approvalPublicKey` + `approvalKeyId` on the local agent (or redeploy after), and update `ULTRON_APPROVAL_PRIVATE_KEY` + `ULTRON_APPROVAL_KEY_ID` on Vercel. Do not generate keys dynamically on deploy.

@@ -757,6 +757,8 @@ export async function enqueueApprovedComputerTask(params: {
   proposalExpiresAt?: number;
   taskIdOverride?: string;
   approvalSecret?: string | null;
+  approvalPrivateKey?: string | null;
+  approvalKeyId?: string | null;
   vaultSecret?: string;
   dnsLookup?: DnsLookupFn;
   redis?: ComputerRedisClient;
@@ -814,9 +816,10 @@ export async function enqueueApprovedComputerTask(params: {
     steps: params.steps,
   });
 
-  const { approvalHash, approvalMac } = signApprovalPayload({
+  const { approvalHash, approvalSignature } = signApprovalPayload({
     payload: canonical,
-    approvalSecret: params.approvalSecret,
+    approvalPrivateKey: params.approvalPrivateKey,
+    approvalKeyId: params.approvalKeyId,
   });
 
   const maxAttempts =
@@ -825,7 +828,7 @@ export async function enqueueApprovedComputerTask(params: {
   const encryptedPayload: ComputerTaskEncryptedPayload = {
     summary: params.summary,
     steps: canonical.steps,
-    approvalMac,
+    approvalSignature,
   };
   const cipherText = encryptSensitivePayload(
     encryptedPayload,
@@ -1092,6 +1095,9 @@ export async function pollAndClaimNextTask(params: {
   heartbeat?: AgentHeartbeatState;
   nowMs?: number;
   approvalSecret?: string | null;
+  approvalPublicKey?: string | null;
+  approvalPrivateKey?: string | null;
+  approvalKeyId?: string | null;
   vaultSecret?: string;
   redis?: ComputerRedisClient;
   keyPrefix?: string;
@@ -1340,8 +1346,11 @@ export async function pollAndClaimNextTask(params: {
   const integrity = verifyApprovalIntegrity({
     meta,
     steps: decrypted.steps,
-    approvalMac: decrypted.approvalMac,
-    approvalSecret: params.approvalSecret,
+    approvalSignature: decrypted.approvalSignature,
+    legacyApprovalMac: decrypted.approvalMac,
+    approvalPublicKey: params.approvalPublicKey,
+    approvalPrivateKey: params.approvalPrivateKey,
+    expectedKeyId: params.approvalKeyId,
     nowMs: now,
   });
 
@@ -1349,9 +1358,17 @@ export async function pollAndClaimNextTask(params: {
     const diag = buildApprovalDiagnostics({
       meta,
       steps: decrypted.steps,
-      approvalMac: decrypted.approvalMac,
-      approvalSecret: params.approvalSecret,
-      secretSource: params.approvalSecret !== undefined ? "override" : "env_var",
+      approvalSignature: decrypted.approvalSignature,
+      legacyApprovalMac: decrypted.approvalMac,
+      approvalPublicKey: params.approvalPublicKey,
+      approvalPrivateKey: params.approvalPrivateKey,
+      expectedKeyId: params.approvalKeyId,
+      keySource:
+        params.approvalPublicKey !== undefined
+          ? "override_public"
+          : params.approvalPrivateKey !== undefined
+            ? "override_private"
+            : "env_var",
       nowMs: now,
     });
     if (integrity.valid) {

@@ -41,22 +41,22 @@ export async function validateClaimedTaskLocally(params: {
     return { valid: false, reason: "STEP_COUNT_MISMATCH", approvedOrigins: [] };
   }
 
-  // Re-verify HMAC/hash binding when approvalSecret is configured locally
-  if (params.config.approvalSecret) {
-    const integrity = verifyApprovalIntegrity({
-      meta,
-      steps: payload.steps,
-      approvalMac: payload.approvalMac,
-      approvalSecret: params.config.approvalSecret,
-      nowMs: now,
-    });
-    if (!integrity.valid) {
-      return {
-        valid: false,
-        reason: integrity.reason || "APPROVAL_INTEGRITY_FAILED",
-        approvedOrigins: [],
-      };
-    }
+  // Always verify Ed25519 approval signature locally (never accept unsigned or legacy HMAC tasks)
+  const integrity = verifyApprovalIntegrity({
+    meta,
+    steps: payload.steps,
+    approvalSignature: payload.approvalSignature,
+    legacyApprovalMac: payload.approvalMac,
+    approvalPublicKey: params.config.approvalPublicKey ?? null,
+    expectedKeyId: params.config.approvalKeyId ?? null,
+    nowMs: now,
+  });
+  if (!integrity.valid) {
+    return {
+      valid: false,
+      reason: integrity.reason || "APPROVAL_INTEGRITY_FAILED",
+      approvedOrigins: [],
+    };
   }
 
   const policy = validateProposalPolicy({

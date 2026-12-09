@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { normalizePemEnv } from "@/lib/env";
+import {
+  computePublicKeyFingerprint,
+  DEFAULT_APPROVAL_KEY_ID,
+  parseEd25519PublicKey,
+} from "@/lib/server/computer/approval";
 
 export const AGENT_VERSION = "0.3.0";
 
@@ -12,6 +18,10 @@ export interface LocalAgentConfig {
   agentTokenPrevious?: string;
   approvalSecret?: string;
   approvalSecretSource?: "override" | "env_var" | "config_file" | "unset";
+  approvalPublicKey?: string;
+  approvalPublicKeySource?: "override" | "env_var" | "config_file" | "unset";
+  approvalKeyId?: string;
+  approvalKeyFingerprint?: string;
   vercelBypassSecret?: string;
   stateDir: string;
   browserProfileDir: string;
@@ -38,6 +48,11 @@ interface RawConfigFile {
   agentTokenPrevious?: string;
   approvalSecret?: string;
   approvalSecretSource?: "override" | "env_var" | "config_file" | "unset";
+  approvalPublicKey?: string;
+  approvalPublicKeySource?: "override" | "env_var" | "config_file" | "unset";
+  approvalKeyId?: string;
+  approvalKeyFingerprint?: string;
+  approvalPrivateKey?: string;
   vercelBypassSecret?: string;
   browserProfileDir?: string;
   idlePollMs?: number;
@@ -132,6 +147,38 @@ export function loadAgentConfig(options?: {
     Math.min(15_000, Number(options?.overrides?.activePollMs ?? fileCfg.activePollMs ?? 2_500))
   );
 
+  if (fileCfg.approvalPrivateKey) {
+    throw new Error(
+      "Local agent config must NEVER contain approvalPrivateKey. Only approvalPublicKey belongs on the local machine."
+    );
+  }
+
+  const rawApprovalPublicKey =
+    options?.overrides?.approvalPublicKey ??
+    (normalizePemEnv(process.env.ULTRON_APPROVAL_PUBLIC_KEY) ||
+      normalizePemEnv(fileCfg.approvalPublicKey) ||
+      undefined);
+  const approvalPublicKeySource: LocalAgentConfig["approvalPublicKeySource"] =
+    options?.overrides?.approvalPublicKey !== undefined
+      ? "override"
+      : normalizePemEnv(process.env.ULTRON_APPROVAL_PUBLIC_KEY)
+        ? "env_var"
+        : normalizePemEnv(fileCfg.approvalPublicKey)
+          ? "config_file"
+          : "unset";
+
+  let approvalKeyFingerprint: string | undefined;
+  if (rawApprovalPublicKey) {
+    const pubKeyObj = parseEd25519PublicKey(rawApprovalPublicKey);
+    approvalKeyFingerprint = computePublicKeyFingerprint(pubKeyObj);
+  }
+
+  const approvalKeyId =
+    options?.overrides?.approvalKeyId ??
+    (process.env.ULTRON_APPROVAL_KEY_ID?.trim() ||
+      fileCfg.approvalKeyId?.trim() ||
+      DEFAULT_APPROVAL_KEY_ID);
+
   return {
     agentId,
     version: AGENT_VERSION,
@@ -155,6 +202,10 @@ export function loadAgentConfig(options?: {
           : fileCfg.approvalSecret?.trim()
             ? "config_file"
             : "unset",
+    approvalPublicKey: rawApprovalPublicKey,
+    approvalPublicKeySource,
+    approvalKeyId,
+    approvalKeyFingerprint,
     vercelBypassSecret:
       options?.overrides?.vercelBypassSecret ??
       (process.env.ULTRON_VERCEL_BYPASS_SECRET?.trim() ||

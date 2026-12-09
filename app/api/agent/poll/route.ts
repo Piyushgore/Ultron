@@ -15,6 +15,9 @@ export async function handleAgentPoll(
     redis?: ComputerRedisClient;
     authOverride?: AgentAuthConfigOverride & { nowMs?: number };
     approvalSecret?: string | null;
+    approvalPublicKey?: string | null;
+    approvalPrivateKey?: string | null;
+    approvalKeyId?: string | null;
     vaultSecret?: string;
     nowMs?: number;
   }
@@ -56,6 +59,9 @@ export async function handleAgentPoll(
       heartbeat: auth.body?.heartbeat,
       nowMs: deps?.nowMs,
       approvalSecret: deps?.approvalSecret,
+      approvalPublicKey: deps?.approvalPublicKey,
+      approvalPrivateKey: deps?.approvalPrivateKey,
+      approvalKeyId: deps?.approvalKeyId,
       vaultSecret: deps?.vaultSecret,
       redis: auth.redis,
     });

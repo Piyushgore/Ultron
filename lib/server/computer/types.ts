@@ -131,10 +131,22 @@ export interface ComputerTaskMeta {
   stopGen?: number;
 }
 
+export interface ApprovalSignatureEnvelope {
+  v: 2;
+  alg: "Ed25519";
+  keyId: string;
+  sig: string;
+}
+
 export interface ComputerTaskEncryptedPayload {
   summary: string;
   steps: ComputerStep[];
-  approvalMac: string;
+  approvalSignature: ApprovalSignatureEnvelope;
+  /**
+   * Legacy HMAC field — never accepted for execution; kept optional only so
+   * legacy payloads can be explicitly detected and rejected.
+   */
+  approvalMac?: string;
 }
 
 export interface ComputerTaskRecord {

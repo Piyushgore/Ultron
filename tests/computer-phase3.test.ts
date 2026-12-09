@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -53,6 +54,8 @@ import {
 import {
   buildApprovalDiagnostics,
   issueProposalToken,
+  signApprovalPayload,
+  validateApprovalKeyPair,
 } from "@/lib/server/computer/approval";
 import { getComputerKeys } from "@/lib/server/computer/keys";
 import {
@@ -78,6 +81,17 @@ import {
   budgetUsageKey,
 } from "@/lib/server/computer/redis";
 import type { ComputerStep, ComputerTaskRecord } from "@/lib/server/computer/types";
+
+const TEST_ED25519 = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const WRONG_ED25519 = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+process.env.ULTRON_APPROVAL_PRIVATE_KEY = TEST_ED25519.privateKey;
+process.env.ULTRON_APPROVAL_PUBLIC_KEY = TEST_ED25519.publicKey;
 
 const AGENT_TOKEN = "phase3-agent-token-primary-32bytes-123456";
 const PREV_TOKEN = "phase3-agent-token-previous-32bytes-654321";
@@ -401,7 +415,12 @@ test("Phase 3 Unit & Security: validateClaimedTaskLocally rejects expired, tampe
       payload: {
         summary: "Expired task",
         steps: [{ index: 0, kind: "browser.navigate", targetUrl: "https://example.com" }],
-        approvalMac: "0".repeat(64),
+        approvalSignature: {
+          v: 2,
+          alg: "Ed25519",
+          keyId: "ed25519-v1",
+          sig: Buffer.alloc(64, 0).toString("base64url"),
+        },
       },
     };
 
@@ -413,7 +432,7 @@ test("Phase 3 Unit & Security: validateClaimedTaskLocally rejects expired, tampe
     assert.equal(expiredRes.valid, false);
     assert.equal(expiredRes.reason, "TASK_EXPIRED");
 
-    // Tampered approval MAC
+    // Tampered approval signature
     badTask.meta.expiresAt = now + 60_000;
     const macRes = await validateClaimedTaskLocally({
       task: badTask,
@@ -422,23 +441,36 @@ test("Phase 3 Unit & Security: validateClaimedTaskLocally rejects expired, tampe
     });
     assert.equal(macRes.valid, false);
 
-    // DNS rebinding / localhost target rejected even without approvalSecret
-    const noSecretCfg = { ...cfg, approvalSecret: undefined };
+    // DNS rebinding / localhost target rejected even when signature is valid
+    const signedLocalhost = signApprovalPayload({
+      payload: {
+        v: 1,
+        taskId: badTask.meta.taskId,
+        riskTier: "medium",
+        sensitivity: "public",
+        target: "browser",
+        expiresAt: now + 60_000,
+        steps: [{ index: 0, kind: "browser.navigate", targetUrl: "https://rebind.example" }],
+      },
+      approvalPrivateKey: TEST_ED25519.privateKey,
+    });
     const localHostTask: ComputerTaskRecord = {
       ...badTask,
       meta: {
         ...badTask.meta,
         riskTier: "medium",
         approvalScope: "standard",
+        approvalHash: signedLocalhost.approvalHash,
       },
       payload: {
         ...badTask.payload,
         steps: [{ index: 0, kind: "browser.navigate", targetUrl: "https://rebind.example" }],
+        approvalSignature: signedLocalhost.approvalSignature,
       },
     };
     const dnsRebindRes = await validateClaimedTaskLocally({
       task: localHostTask,
-      config: noSecretCfg,
+      config: cfg,
       nowMs: now,
       lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
     });
@@ -741,6 +773,21 @@ test("Phase 3 Executor: cancels mid-task on emergency stop and reports outcome_u
       logger: new AgentLogger({ silent: true }),
     });
 
+    const midStopNow = Date.now();
+    const midStopExp = midStopNow + 60_000;
+    const midStopSigned = signApprovalPayload({
+      payload: {
+        v: 1,
+        taskId: "cu-stop-mid-1",
+        riskTier: "high",
+        sensitivity: "public",
+        target: "desktop",
+        expiresAt: midStopExp,
+        steps: [{ index: 0, kind: "desktop.click", x: 100, y: 100 }],
+      },
+      approvalPrivateKey: TEST_ED25519.privateKey,
+    });
+
     const summary = await executor.executeTask({
       meta: {
         taskId: "cu-stop-mid-1",
@@ -748,25 +795,25 @@ test("Phase 3 Executor: cancels mid-task on emergency stop and reports outcome_u
         riskTier: "high",
         sensitivity: "public",
         target: "desktop",
-        createdAt: Date.now(),
-        expiresAt: Date.now() + 60_000,
+        createdAt: midStopNow,
+        expiresAt: midStopExp,
         attempts: 1,
         maxAttempts: 1,
         leaseId: "lease-mid-1",
-        leaseExpiresAt: Date.now() + 45_000,
+        leaseExpiresAt: midStopNow + 45_000,
         claimedBy: "mint-1",
         currentStepIndex: 0,
         totalSteps: 1,
-        approvalHash: "a".repeat(64),
+        approvalHash: midStopSigned.approvalHash,
         approvalScope: "explicit_high",
-        approvedAt: Date.now(),
+        approvedAt: midStopNow,
         abortCode: "",
-        updatedAt: Date.now(),
+        updatedAt: midStopNow,
       },
       payload: {
         summary: "Mid-step stop test",
         steps: [{ index: 0, kind: "desktop.click", x: 100, y: 100 }],
-        approvalMac: "b".repeat(64),
+        approvalSignature: midStopSigned.approvalSignature,
       },
     });
 
@@ -1077,6 +1124,24 @@ test("Remediation #8: lease loss immediately aborts in-flight task and reports o
       logger: new AgentLogger({ silent: true }),
     });
 
+    const leaseLossNow = Date.now();
+    const leaseLossExp = leaseLossNow + 60_000;
+    const leaseLossSigned = signApprovalPayload({
+      payload: {
+        v: 1,
+        taskId: "cu-lease-loss-1",
+        riskTier: "high",
+        sensitivity: "public",
+        target: "desktop",
+        expiresAt: leaseLossExp,
+        steps: [
+          { index: 0, kind: "desktop.click", x: 50, y: 50 },
+          { index: 1, kind: "desktop.wait", waitMs: 50 },
+        ],
+      },
+      approvalPrivateKey: TEST_ED25519.privateKey,
+    });
+
     const summary = await executor.executeTask({
       meta: {
         taskId: "cu-lease-loss-1",
@@ -1084,20 +1149,20 @@ test("Remediation #8: lease loss immediately aborts in-flight task and reports o
         riskTier: "high",
         sensitivity: "public",
         target: "desktop",
-        createdAt: Date.now(),
-        expiresAt: Date.now() + 60_000,
+        createdAt: leaseLossNow,
+        expiresAt: leaseLossExp,
         attempts: 1,
         maxAttempts: 1,
         leaseId: "lease-loss-1",
-        leaseExpiresAt: Date.now() + 45_000,
+        leaseExpiresAt: leaseLossNow + 45_000,
         claimedBy: "mint-1",
         currentStepIndex: 0,
         totalSteps: 2,
-        approvalHash: "a".repeat(64),
+        approvalHash: leaseLossSigned.approvalHash,
         approvalScope: "explicit_high",
-        approvedAt: Date.now(),
+        approvedAt: leaseLossNow,
         abortCode: "",
-        updatedAt: Date.now(),
+        updatedAt: leaseLossNow,
       },
       payload: {
         summary: "Lease loss mid-step",
@@ -1105,7 +1170,7 @@ test("Remediation #8: lease loss immediately aborts in-flight task and reports o
           { index: 0, kind: "desktop.click", x: 50, y: 50 },
           { index: 1, kind: "desktop.wait", waitMs: 50 },
         ],
-        approvalMac: "b".repeat(64),
+        approvalSignature: leaseLossSigned.approvalSignature,
       },
     });
 
@@ -1553,6 +1618,7 @@ test("Preview/Production Redis isolation: ULTRON_CU_KEY_PREFIX isolates queues/s
   assert.ok(missingCreds.missing.includes("ULTRON_CU_KEY_PREFIX"));
   assert.ok(missingCreds.missing.includes("ULTRON_AGENT_TOKEN"));
   assert.ok(missingCreds.missing.includes("ULTRON_AGENT_APPROVAL_SECRET"));
+  assert.ok(missingCreds.missing.includes("ULTRON_APPROVAL_PRIVATE_KEY"));
 
   // 5. Shared Redis database: Preview and Production tasks/stops/nonces never cross-contaminate,
   //    while monthly usage counter (ultron:cu:usage:<YYYY-MM>) stays globally shared!
@@ -1872,10 +1938,8 @@ test("INVALID_AGENT_TOKEN diagnostic logging captures safe metadata and never ex
   }
 });
 
-test("Approval MAC signing, JSON/Redis transport, local verification, diagnostics safety, and execution gate", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ultron-approval-mac-"));
-  const sharedApprovalSecret = "preview-approval-secret-32-chars!!";
-  const wrongApprovalSecret = "wrong-approval-secret-32-chars!!!!";
+test("Ed25519 asymmetric approval signing, envelope validation, legacy HMAC rejection, and execution gate", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ultron-approval-ed25519-"));
   const vaultSecret = "preview-vault-secret-32-characters!";
   const now = Date.now();
   const store = new Phase3MockRedisStore(() => now);
@@ -1885,17 +1949,50 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
     fetchImpl: store.makeFetch(),
   });
 
+  // Keypair validation detects matched vs mismatched keypairs
+  assert.equal(
+    validateApprovalKeyPair({
+      privateKeyPem: TEST_ED25519.privateKey,
+      publicKeyPem: TEST_ED25519.publicKey,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateApprovalKeyPair({
+      privateKeyPem: TEST_ED25519.privateKey,
+      publicKeyPem: WRONG_ED25519.publicKey,
+    }).ok,
+    false
+  );
+
+  // Config rejects private key in local config.json
+  const badConfigPath = path.join(tmpDir, "bad-config.json");
+  fs.writeFileSync(
+    badConfigPath,
+    JSON.stringify({
+      backendUrl: "https://preview.example.com",
+      agentToken: AGENT_TOKEN,
+      approvalPrivateKey: TEST_ED25519.privateKey,
+    }),
+    "utf8"
+  );
+  assert.throws(
+    () => loadAgentConfig({ configPath: badConfigPath }),
+    /must NEVER contain approvalPrivateKey/
+  );
+
   const baseConfig = loadAgentConfig({
     overrides: {
       stateDir: tmpDir,
       backendUrl: "https://preview.example.com",
       agentToken: AGENT_TOKEN,
-      approvalSecret: sharedApprovalSecret,
+      approvalPublicKey: TEST_ED25519.publicKey,
+      approvalKeyId: "ed25519-v1",
       allowInsecureLocalDev: false,
     },
   });
 
-  // 1 & 7 & 8: Enqueue -> Redis -> JSON transport -> Poll & Claim -> Local verification agrees
+  // 1 & 7 & 8: Enqueue -> Redis -> JSON transport -> Poll & Claim -> Local Ed25519 verification agrees
   const enqueued = await enqueueApprovedComputerTask({
     summary: "Open Nautilus",
     target: "desktop",
@@ -1904,7 +2001,8 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
     approvalScope: "standard",
     steps: [{ index: 0, kind: "desktop.launch_allowed_app", appId: "nautilus" }],
     nowMs: now,
-    approvalSecret: sharedApprovalSecret,
+    approvalPrivateKey: TEST_ED25519.privateKey,
+    approvalKeyId: "ed25519-v1",
     vaultSecret,
     redis,
   });
@@ -1913,11 +2011,15 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
     agentId: "mint-desktop-1",
     sweepQueue: true,
     nowMs: now + 1000,
-    approvalSecret: sharedApprovalSecret,
+    approvalPublicKey: TEST_ED25519.publicKey,
+    approvalKeyId: "ed25519-v1",
     vaultSecret,
     redis,
   });
   assert.ok(claimed.task, "Server should claim and deliver the task");
+  assert.equal(claimed.task.payload.approvalSignature.v, 2);
+  assert.equal(claimed.task.payload.approvalSignature.alg, "Ed25519");
+  assert.equal(claimed.task.payload.approvalSignature.keyId, "ed25519-v1");
 
   // Simulate HTTP JSON serialization round-trip between Vercel route and AgentHttpClient
   const transported = JSON.parse(JSON.stringify(claimed.task)) as typeof claimed.task;
@@ -1929,93 +2031,116 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
   });
   assert.equal(validLocal.valid, true);
 
-  // 2: Wrong secret is rejected with APPROVAL_MAC_MISMATCH
-  const wrongSecretCfg = { ...baseConfig, approvalSecret: wrongApprovalSecret };
-  const wrongSecretRes = await validateClaimedTaskLocally({
+  // 2: Wrong public key is rejected with APPROVAL_SIGNATURE_INVALID
+  const wrongKeyCfg = { ...baseConfig, approvalPublicKey: WRONG_ED25519.publicKey };
+  const wrongKeyRes = await validateClaimedTaskLocally({
     task: transported,
-    config: wrongSecretCfg,
+    config: wrongKeyCfg,
     nowMs: now + 1500,
   });
-  assert.equal(wrongSecretRes.valid, false);
-  assert.equal(wrongSecretRes.reason, "APPROVAL_MAC_MISMATCH");
+  assert.equal(wrongKeyRes.valid, false);
+  assert.equal(wrongKeyRes.reason, "APPROVAL_SIGNATURE_INVALID");
 
-  // 3: Tampered approvalMac is rejected with APPROVAL_MAC_MISMATCH
-  const tamperedMacTask = structuredClone(transported);
-  tamperedMacTask.payload.approvalMac = "0".repeat(64);
-  const tamperedMacRes = await validateClaimedTaskLocally({
-    task: tamperedMacTask,
+  // 3: Missing public key fails closed (never skips verification)
+  const missingKeyCfg = { ...baseConfig, approvalPublicKey: undefined };
+  const missingKeyRes = await validateClaimedTaskLocally({
+    task: transported,
+    config: missingKeyCfg,
+    nowMs: now + 1500,
+  });
+  assert.equal(missingKeyRes.valid, false);
+  assert.equal(missingKeyRes.reason, "APPROVAL_PUBLIC_KEY_UNCONFIGURED");
+
+  // 4: Tampered signature is rejected with APPROVAL_SIGNATURE_INVALID
+  const tamperedSigTask = structuredClone(transported);
+  tamperedSigTask.payload.approvalSignature.sig = Buffer.alloc(64, 0).toString("base64url");
+  const tamperedSigRes = await validateClaimedTaskLocally({
+    task: tamperedSigTask,
     config: baseConfig,
     nowMs: now + 1500,
   });
-  assert.equal(tamperedMacRes.valid, false);
-  assert.equal(tamperedMacRes.reason, "APPROVAL_MAC_MISMATCH");
+  assert.equal(tamperedSigRes.valid, false);
+  assert.equal(tamperedSigRes.reason, "APPROVAL_SIGNATURE_INVALID");
 
-  // 4: Modified taskId is rejected
+  // 5: Unknown keyId, unsupported version/alg, and legacy HMAC are rejected
+  const unknownKeyIdTask = structuredClone(transported);
+  unknownKeyIdTask.payload.approvalSignature.keyId = "ed25519-unknown";
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: unknownKeyIdTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "UNKNOWN_APPROVAL_KEY_ID"
+  );
+
+  const badAlgTask = structuredClone(transported);
+  (badAlgTask.payload.approvalSignature as unknown as { alg: string }).alg = "HS256";
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: badAlgTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "UNSUPPORTED_APPROVAL_ALGORITHM"
+  );
+
+  const legacyTask = structuredClone(transported);
+  delete (legacyTask.payload as unknown as { approvalSignature?: unknown }).approvalSignature;
+  legacyTask.payload.approvalMac = "a".repeat(64);
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: legacyTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "LEGACY_APPROVAL_FORMAT_REJECTED"
+  );
+
+  // 6: Modified taskId, approvalHash, or expiry is rejected
   const tamperedIdTask = structuredClone(transported);
   tamperedIdTask.meta.taskId = `${tamperedIdTask.meta.taskId}-tampered`;
-  const tamperedIdRes = await validateClaimedTaskLocally({
-    task: tamperedIdTask,
-    config: baseConfig,
-    nowMs: now + 1500,
-  });
-  assert.equal(tamperedIdRes.valid, false);
-  assert.equal(tamperedIdRes.reason, "APPROVAL_HASH_MISMATCH");
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: tamperedIdTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "APPROVAL_HASH_MISMATCH"
+  );
 
-  // 5: Modified approvalHash is rejected
   const tamperedHashTask = structuredClone(transported);
   tamperedHashTask.meta.approvalHash = "f".repeat(64);
-  const tamperedHashRes = await validateClaimedTaskLocally({
-    task: tamperedHashTask,
-    config: baseConfig,
-    nowMs: now + 1500,
-  });
-  assert.equal(tamperedHashRes.valid, false);
-  assert.equal(tamperedHashRes.reason, "APPROVAL_HASH_MISMATCH");
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: tamperedHashTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "APPROVAL_HASH_MISMATCH"
+  );
 
-  // 6: Modified expiry is rejected
   const tamperedExpiryTask = structuredClone(transported);
   tamperedExpiryTask.meta.expiresAt = tamperedExpiryTask.meta.expiresAt + 1000;
-  const tamperedExpiryRes = await validateClaimedTaskLocally({
-    task: tamperedExpiryTask,
-    config: baseConfig,
-    nowMs: now + 1500,
-  });
-  assert.equal(tamperedExpiryRes.valid, false);
-  assert.equal(tamperedExpiryRes.reason, "APPROVAL_HASH_MISMATCH");
+  assert.equal(
+    (await validateClaimedTaskLocally({ task: tamperedExpiryTask, config: baseConfig, nowMs: now + 1500 })).reason,
+    "APPROVAL_HASH_MISMATCH"
+  );
 
-  // Diagnostics helper produces safe fingerprints and never leaks raw secrets or full MACs
+  // Diagnostics helper produces safe public-key fingerprints and never leaks private key or full signature
   const serverDiag = buildApprovalDiagnostics({
     meta: transported.meta,
     steps: transported.payload.steps,
-    approvalMac: transported.payload.approvalMac,
-    approvalSecret: sharedApprovalSecret,
-    secretSource: "env_var",
+    approvalSignature: transported.payload.approvalSignature,
+    approvalPrivateKey: TEST_ED25519.privateKey,
+    expectedKeyId: "ed25519-v1",
+    keySource: "env_var",
     nowMs: now + 1500,
   });
   const localMismatchDiag = buildApprovalDiagnostics({
     meta: transported.meta,
     steps: transported.payload.steps,
-    approvalMac: transported.payload.approvalMac,
-    approvalSecret: wrongApprovalSecret,
-    secretSource: "config_file",
+    approvalSignature: transported.payload.approvalSignature,
+    approvalPublicKey: WRONG_ED25519.publicKey,
+    expectedKeyId: "ed25519-v1",
+    keySource: "config_file",
     nowMs: now + 1500,
   });
   assert.equal(serverDiag.valid, true);
   assert.equal(localMismatchDiag.valid, false);
-  assert.equal(localMismatchDiag.reason, "APPROVAL_MAC_MISMATCH");
+  assert.equal(localMismatchDiag.reason, "APPROVAL_SIGNATURE_INVALID");
   assert.notEqual(serverDiag.keyFingerprint, localMismatchDiag.keyFingerprint);
   const diagJson = JSON.stringify({ serverDiag, localMismatchDiag });
   for (const forbidden of [
-    sharedApprovalSecret,
-    wrongApprovalSecret,
-    transported.payload.approvalMac,
+    TEST_ED25519.privateKey,
+    transported.payload.approvalSignature.sig,
     transported.meta.approvalHash,
     vaultSecret,
   ]) {
     assert.equal(diagJson.includes(forbidden), false, `Diag must not expose ${forbidden}`);
   }
 
-  // 9: Invalid approval never reaches desktop execution
+  // Invalid approval never reaches desktop execution
   let desktopInvoked = false;
   const fakeDesktop = {
     executeStep: async () => {
@@ -2032,7 +2157,7 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
   } as unknown as AgentHttpClient;
 
   const executor = new TaskExecutor({
-    config: wrongSecretCfg,
+    config: wrongKeyCfg,
     client: fakeClient,
     browser: fakeBrowser,
     desktop: fakeDesktop,
@@ -2042,7 +2167,7 @@ test("Approval MAC signing, JSON/Redis transport, local verification, diagnostic
 
   const summary = await executor.executeTask(transported);
   assert.equal(summary.finalStatus, "failed");
-  assert.equal(summary.abortCode, "APPROVAL_MAC_MISMATCH");
+  assert.equal(summary.abortCode, "APPROVAL_SIGNATURE_INVALID");
   assert.equal(desktopInvoked, false);
   assert.equal(enqueued.taskId, transported.meta.taskId);
 

@@ -49,7 +49,21 @@ import {
   computeBudgetStatusFromCount,
   getAuthoritativeComputerRedis,
 } from "@/lib/server/computer/redis";
-import type { BudgetStatus, ComputerStep } from "@/lib/server/computer/types";
+import type {
+  ApprovalSignatureEnvelope,
+  BudgetStatus,
+  ComputerStep,
+} from "@/lib/server/computer/types";
+
+const TEST_ED25519 = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const WRONG_ED25519 = crypto.generateKeyPairSync("ed25519", {
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+process.env.ULTRON_APPROVAL_PRIVATE_KEY = TEST_ED25519.privateKey;
 
 class InMemoryRedisMock implements ComputerRedisClient {
   private strings = new Map<string, { value: string; expiresAt: number | null }>();
@@ -644,13 +658,13 @@ test("approval signing requires dedicated ULTRON_AGENT_APPROVAL_SECRET without f
   });
 
   assert.throws(
-    () => signApprovalPayload({ payload, approvalSecret: null }),
-    /ULTRON_AGENT_APPROVAL_SECRET is missing/
+    () => signApprovalPayload({ payload, approvalPrivateKey: null }),
+    /ULTRON_APPROVAL_PRIVATE_KEY is missing/
   );
 
   const signed = signApprovalPayload({
     payload,
-    approvalSecret: TEST_APPROVAL_SECRET,
+    approvalPrivateKey: TEST_ED25519.privateKey,
   });
 
   const ok = verifyApprovalIntegrity({
@@ -663,12 +677,12 @@ test("approval signing requires dedicated ULTRON_AGENT_APPROVAL_SECRET without f
       approvalHash: signed.approvalHash,
     },
     steps: payload.steps,
-    approvalMac: signed.approvalMac,
-    approvalSecret: TEST_APPROVAL_SECRET,
+    approvalSignature: signed.approvalSignature,
+    approvalPublicKey: TEST_ED25519.publicKey,
   });
   assert.equal(ok.valid, true);
 
-  const wrongSecret = verifyApprovalIntegrity({
+  const wrongKey = verifyApprovalIntegrity({
     meta: {
       taskId: payload.taskId,
       riskTier: payload.riskTier,
@@ -678,11 +692,11 @@ test("approval signing requires dedicated ULTRON_AGENT_APPROVAL_SECRET without f
       approvalHash: signed.approvalHash,
     },
     steps: payload.steps,
-    approvalMac: signed.approvalMac,
-    approvalSecret: TEST_AGENT_TOKEN,
+    approvalSignature: signed.approvalSignature,
+    approvalPublicKey: WRONG_ED25519.publicKey,
   });
-  assert.equal(wrongSecret.valid, false);
-  assert.equal(wrongSecret.reason, "APPROVAL_MAC_MISMATCH");
+  assert.equal(wrongKey.valid, false);
+  assert.equal(wrongKey.reason, "APPROVAL_SIGNATURE_INVALID");
 });
 
 test("encrypted metadata separation keeps URLs/text out of Redis meta hash", async () => {
@@ -983,7 +997,7 @@ test("tampered approval payload is rejected and never returned as executable", a
   const decrypted = decryptSensitivePayload<{
     summary: string;
     steps: ComputerStep[];
-    approvalMac: string;
+    approvalSignature: ApprovalSignatureEnvelope;
   }>(cipher, TEST_VAULT_SECRET)!;
   decrypted.steps[0].targetUrl = "https://evil.example";
   const { encryptSensitivePayload } = await import("@/lib/server/computer/queue");

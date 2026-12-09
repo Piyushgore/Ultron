@@ -84,17 +84,27 @@ export class TaskExecutor {
         abortCode,
       });
       if (
-        abortCode === "APPROVAL_MAC_MISMATCH" ||
+        abortCode === "APPROVAL_SIGNATURE_INVALID" ||
+        abortCode === "APPROVAL_SIGNATURE_MALFORMED" ||
         abortCode === "APPROVAL_HASH_MISMATCH" ||
         abortCode === "APPROVAL_EXPIRED" ||
-        abortCode === "APPROVAL_SECRET_UNCONFIGURED"
+        abortCode === "APPROVAL_PUBLIC_KEY_UNCONFIGURED" ||
+        abortCode === "APPROVAL_PUBLIC_KEY_INVALID" ||
+        abortCode === "LEGACY_APPROVAL_FORMAT_REJECTED" ||
+        abortCode === "MISSING_APPROVAL_SIGNATURE" ||
+        abortCode === "UNSUPPORTED_APPROVAL_VERSION" ||
+        abortCode === "UNSUPPORTED_APPROVAL_ALGORITHM" ||
+        abortCode === "UNKNOWN_APPROVAL_KEY_ID" ||
+        abortCode === "INVALID_APPROVAL_KEY_ID"
       ) {
         const diag = buildApprovalDiagnostics({
           meta: task.meta,
           steps: task.payload?.steps || [],
-          approvalMac: task.payload?.approvalMac || "",
-          approvalSecret: this.config.approvalSecret ?? null,
-          secretSource: this.config.approvalSecretSource || "config_file",
+          approvalSignature: task.payload?.approvalSignature,
+          legacyApprovalMac: task.payload?.approvalMac,
+          approvalPublicKey: this.config.approvalPublicKey ?? null,
+          expectedKeyId: this.config.approvalKeyId ?? null,
+          keySource: this.config.approvalPublicKeySource || "config_file",
         });
         this.logger.warn("[approval-diag] local_verify_failed", { ...diag });
       }

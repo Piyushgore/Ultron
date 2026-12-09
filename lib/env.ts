@@ -174,6 +174,9 @@ export function validatePreviewRequiredSecrets(
   if (!env.ULTRON_AGENT_APPROVAL_SECRET?.trim()) {
     missing.push("ULTRON_AGENT_APPROVAL_SECRET");
   }
+  if (!env.ULTRON_APPROVAL_PRIVATE_KEY?.trim()) {
+    missing.push("ULTRON_APPROVAL_PRIVATE_KEY");
+  }
   if (
     !env.ULTRON_VAULT_SECRET?.trim() &&
     !env.ULTRON_VAULT_KEY?.trim() &&
@@ -219,10 +222,19 @@ export function getRemoteVaultConfig(): {
   };
 }
 
+export function normalizePemEnv(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const normalized = raw.replace(/\\n/g, "\n").trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
 export function getAgentConfig(): {
   agentToken: string | null;
   agentTokenPrevious: string | null;
   approvalSecret: string | null;
+  approvalPrivateKey: string | null;
+  approvalPublicKey: string | null;
+  approvalKeyId: string;
   allowedApps: string[];
   readOnlyAuthOrigins: string[];
 } {
@@ -255,6 +267,9 @@ export function getAgentConfig(): {
     agentToken: getRequiredEnv("ULTRON_AGENT_TOKEN"),
     agentTokenPrevious: getRequiredEnv("ULTRON_AGENT_TOKEN_PREVIOUS"),
     approvalSecret: getRequiredEnv("ULTRON_AGENT_APPROVAL_SECRET"),
+    approvalPrivateKey: normalizePemEnv(getRequiredEnv("ULTRON_APPROVAL_PRIVATE_KEY")),
+    approvalPublicKey: normalizePemEnv(getRequiredEnv("ULTRON_APPROVAL_PUBLIC_KEY")),
+    approvalKeyId: getRequiredEnv("ULTRON_APPROVAL_KEY_ID") || "ed25519-v1",
     allowedApps,
     readOnlyAuthOrigins,
   };

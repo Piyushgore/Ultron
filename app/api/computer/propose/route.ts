@@ -25,6 +25,8 @@ export async function handleComputerPropose(
     authenticated?: boolean;
     redis?: ComputerRedisClient;
     approvalSecret?: string | null;
+    approvalPrivateKey?: string | null;
+    approvalKeyId?: string | null;
     vaultSecret?: string;
     dnsLookup?: DnsLookupFn;
     nowMs?: number;
@@ -144,6 +146,8 @@ export async function handleComputerPropose(
       proposalId: verifiedClaims.proposalId,
       proposalExpiresAt: verifiedClaims.expiresAt,
       approvalSecret: deps?.approvalSecret,
+      approvalPrivateKey: deps?.approvalPrivateKey,
+      approvalKeyId: deps?.approvalKeyId,
       vaultSecret: deps?.vaultSecret,
       dnsLookup: deps?.dnsLookup,
       redis: deps?.redis,

@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
-import { getAgentConfig } from "@/lib/env";
+import { getAgentConfig, normalizePemEnv } from "@/lib/env";
 import {
   classifyProposalRisk,
   maxRiskTier,
   validateProposalPolicy,
 } from "@/lib/server/computer/policy";
 import type {
+  ApprovalSignatureEnvelope,
   CanonicalApprovalPayload,
   ComputerRiskTier,
   ComputerSensitivity,
@@ -16,6 +17,8 @@ import type {
 } from "@/lib/server/computer/types";
 
 export const DEFAULT_PROPOSAL_TOKEN_TTL_MS = 180_000;
+export const DEFAULT_APPROVAL_KEY_ID = "ed25519-v1";
+const VALID_APPROVAL_KEY_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 
 function isSha256Hex(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/i.test(value);
@@ -143,22 +146,201 @@ export function requireDedicatedApprovalSecret(
   return trimmed;
 }
 
+export function parseEd25519PrivateKey(pem: string): crypto.KeyObject {
+  const normalized = normalizePemEnv(pem);
+  if (!normalized) {
+    throw new Error("ULTRON_APPROVAL_PRIVATE_KEY is missing.");
+  }
+  const keyObj = crypto.createPrivateKey({ key: normalized, format: "pem" });
+  if (keyObj.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `ULTRON_APPROVAL_PRIVATE_KEY must be an Ed25519 private key (got ${keyObj.asymmetricKeyType || "unknown"}).`
+    );
+  }
+  return keyObj;
+}
+
+export function parseEd25519PublicKey(pem: string): crypto.KeyObject {
+  const normalized = normalizePemEnv(pem);
+  if (!normalized) {
+    throw new Error("ULTRON_APPROVAL_PUBLIC_KEY is missing.");
+  }
+  const keyObj = crypto.createPublicKey({ key: normalized, format: "pem" });
+  if (keyObj.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `ULTRON_APPROVAL_PUBLIC_KEY must be an Ed25519 public key (got ${keyObj.asymmetricKeyType || "unknown"}).`
+    );
+  }
+  return keyObj;
+}
+
+export function computePublicKeyFingerprint(
+  publicKey: crypto.KeyObject | string
+): string {
+  const keyObj =
+    typeof publicKey === "string" ? parseEd25519PublicKey(publicKey) : publicKey;
+  const der = keyObj.export({ format: "der", type: "spki" });
+  return crypto.createHash("sha256").update(der).digest("hex").slice(0, 12);
+}
+
+export function validateApprovalKeyPair(params: {
+  privateKeyPem: string;
+  publicKeyPem?: string | null;
+}): { ok: boolean; fingerprint: string; reason?: string } {
+  const priv = parseEd25519PrivateKey(params.privateKeyPem);
+  const derivedPub = crypto.createPublicKey(priv);
+  const derivedDer = derivedPub.export({ format: "der", type: "spki" });
+  const fingerprint = crypto
+    .createHash("sha256")
+    .update(derivedDer)
+    .digest("hex")
+    .slice(0, 12);
+
+  if (params.publicKeyPem) {
+    const providedPub = parseEd25519PublicKey(params.publicKeyPem);
+    const providedDer = providedPub.export({ format: "der", type: "spki" });
+    if (
+      derivedDer.length !== providedDer.length ||
+      !crypto.timingSafeEqual(derivedDer, providedDer)
+    ) {
+      return {
+        ok: false,
+        fingerprint,
+        reason: "APPROVAL_KEY_PAIR_MISMATCH",
+      };
+    }
+  }
+
+  return { ok: true, fingerprint };
+}
+
+function resolveSigningKey(params: {
+  approvalPrivateKey?: string | null;
+  approvalKeyId?: string | null;
+}): { privateKey: crypto.KeyObject; keyId: string; publicKey: crypto.KeyObject } {
+  const cfg = getAgentConfig();
+  const rawPriv =
+    params.approvalPrivateKey !== undefined
+      ? params.approvalPrivateKey
+      : cfg.approvalPrivateKey;
+  if (!rawPriv) {
+    throw new Error(
+      "ULTRON_APPROVAL_PRIVATE_KEY is missing. Dedicated Ed25519 private key is required for task signing."
+    );
+  }
+  const keyId = (
+    params.approvalKeyId !== undefined ? params.approvalKeyId : cfg.approvalKeyId
+  )?.trim() || DEFAULT_APPROVAL_KEY_ID;
+  if (!VALID_APPROVAL_KEY_ID_RE.test(keyId)) {
+    throw new Error("ULTRON_APPROVAL_KEY_ID contains invalid characters.");
+  }
+  const privateKey = parseEd25519PrivateKey(rawPriv);
+  const publicKey = crypto.createPublicKey(privateKey);
+  if (params.approvalPrivateKey === undefined && cfg.approvalPublicKey) {
+    const check = validateApprovalKeyPair({
+      privateKeyPem: rawPriv,
+      publicKeyPem: cfg.approvalPublicKey,
+    });
+    if (!check.ok) {
+      throw new Error(
+        "ULTRON_APPROVAL_PRIVATE_KEY does not match ULTRON_APPROVAL_PUBLIC_KEY."
+      );
+    }
+  }
+  return { privateKey, keyId, publicKey };
+}
+
+function resolveVerificationPublicKey(params: {
+  approvalPublicKey?: string | null;
+  approvalPrivateKey?: string | null;
+}): { ok: true; publicKey: crypto.KeyObject } | { ok: false; reason: string } {
+  const cfg = getAgentConfig();
+
+  if (params.approvalPublicKey !== undefined) {
+    if (!params.approvalPublicKey) {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_UNCONFIGURED" };
+    }
+    try {
+      return { ok: true, publicKey: parseEd25519PublicKey(params.approvalPublicKey) };
+    } catch {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_INVALID" };
+    }
+  }
+
+  if (params.approvalPrivateKey !== undefined) {
+    if (!params.approvalPrivateKey) {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_UNCONFIGURED" };
+    }
+    try {
+      const priv = parseEd25519PrivateKey(params.approvalPrivateKey);
+      return { ok: true, publicKey: crypto.createPublicKey(priv) };
+    } catch {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_INVALID" };
+    }
+  }
+
+  if (cfg.approvalPublicKey) {
+    try {
+      return { ok: true, publicKey: parseEd25519PublicKey(cfg.approvalPublicKey) };
+    } catch {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_INVALID" };
+    }
+  }
+
+  if (cfg.approvalPrivateKey) {
+    try {
+      const priv = parseEd25519PrivateKey(cfg.approvalPrivateKey);
+      return { ok: true, publicKey: crypto.createPublicKey(priv) };
+    } catch {
+      return { ok: false, reason: "APPROVAL_PUBLIC_KEY_INVALID" };
+    }
+  }
+
+  return { ok: false, reason: "APPROVAL_PUBLIC_KEY_UNCONFIGURED" };
+}
+
+export function buildApprovalSigningInput(params: {
+  keyId: string;
+  taskId: string;
+  approvalHash: string;
+  expiresAt: number;
+}): string {
+  return `ultron-approval-v2:${params.keyId}:${params.taskId}:${params.approvalHash}:${params.expiresAt}`;
+}
+
 export function signApprovalPayload(params: {
   payload: CanonicalApprovalPayload;
-  approvalSecret?: string | null;
-}): { approvalHash: string; approvalMac: string } {
-  const secret = requireDedicatedApprovalSecret(params.approvalSecret);
+  approvalPrivateKey?: string | null;
+  approvalKeyId?: string | null;
+}): { approvalHash: string; approvalSignature: ApprovalSignatureEnvelope } {
+  const { privateKey, keyId } = resolveSigningKey({
+    approvalPrivateKey: params.approvalPrivateKey,
+    approvalKeyId: params.approvalKeyId,
+  });
   const canonical = canonicalizeJson(params.payload);
   const approvalHash = crypto
     .createHash("sha256")
     .update(canonical, "utf8")
     .digest("hex");
-  const macInput = `${params.payload.taskId}:${approvalHash}:${params.payload.expiresAt}`;
-  const approvalMac = crypto
-    .createHmac("sha256", secret)
-    .update(macInput, "utf8")
-    .digest("hex");
-  return { approvalHash, approvalMac };
+  const signingInput = buildApprovalSigningInput({
+    keyId,
+    taskId: params.payload.taskId,
+    approvalHash,
+    expiresAt: params.payload.expiresAt,
+  });
+  const sig = crypto
+    .sign(null, Buffer.from(signingInput, "utf8"), privateKey)
+    .toString("base64url");
+
+  return {
+    approvalHash,
+    approvalSignature: {
+      v: 2,
+      alg: "Ed25519",
+      keyId,
+      sig,
+    },
+  };
 }
 
 export function verifyApprovalIntegrity(params: {
@@ -167,8 +349,11 @@ export function verifyApprovalIntegrity(params: {
     "taskId" | "riskTier" | "sensitivity" | "target" | "expiresAt" | "approvalHash"
   >;
   steps: ComputerStep[];
-  approvalMac: string;
-  approvalSecret?: string | null;
+  approvalSignature?: ApprovalSignatureEnvelope | null;
+  legacyApprovalMac?: string;
+  approvalPublicKey?: string | null;
+  approvalPrivateKey?: string | null;
+  expectedKeyId?: string | null;
   nowMs?: number;
 }): { valid: boolean; reason?: string } {
   const now = params.nowMs ?? Date.now();
@@ -176,11 +361,41 @@ export function verifyApprovalIntegrity(params: {
     return { valid: false, reason: "APPROVAL_EXPIRED" };
   }
 
-  let secret: string;
-  try {
-    secret = requireDedicatedApprovalSecret(params.approvalSecret);
-  } catch {
-    return { valid: false, reason: "APPROVAL_SECRET_UNCONFIGURED" };
+  const envelope = params.approvalSignature;
+  if (!envelope) {
+    if (params.legacyApprovalMac) {
+      return { valid: false, reason: "LEGACY_APPROVAL_FORMAT_REJECTED" };
+    }
+    return { valid: false, reason: "MISSING_APPROVAL_SIGNATURE" };
+  }
+
+  if (typeof envelope !== "object" || envelope.v !== 2) {
+    return { valid: false, reason: "UNSUPPORTED_APPROVAL_VERSION" };
+  }
+  if (envelope.alg !== "Ed25519") {
+    return { valid: false, reason: "UNSUPPORTED_APPROVAL_ALGORITHM" };
+  }
+  if (
+    typeof envelope.keyId !== "string" ||
+    !VALID_APPROVAL_KEY_ID_RE.test(envelope.keyId)
+  ) {
+    return { valid: false, reason: "INVALID_APPROVAL_KEY_ID" };
+  }
+
+  const expectedKeyId =
+    params.expectedKeyId !== undefined
+      ? params.expectedKeyId
+      : getAgentConfig().approvalKeyId;
+  if (expectedKeyId && envelope.keyId !== expectedKeyId) {
+    return { valid: false, reason: "UNKNOWN_APPROVAL_KEY_ID" };
+  }
+
+  const keyRes = resolveVerificationPublicKey({
+    approvalPublicKey: params.approvalPublicKey,
+    approvalPrivateKey: params.approvalPrivateKey,
+  });
+  if (!keyRes.ok) {
+    return { valid: false, reason: keyRes.reason };
   }
 
   const reconstructed = buildCanonicalApprovalPayload({
@@ -197,14 +412,41 @@ export function verifyApprovalIntegrity(params: {
     return { valid: false, reason: "APPROVAL_HASH_MISMATCH" };
   }
 
-  const macInput = `${params.meta.taskId}:${actualHash}:${params.meta.expiresAt}`;
-  const expectedMac = crypto
-    .createHmac("sha256", secret)
-    .update(macInput, "utf8")
-    .digest("hex");
+  if (typeof envelope.sig !== "string" || envelope.sig.length === 0) {
+    return { valid: false, reason: "APPROVAL_SIGNATURE_MALFORMED" };
+  }
 
-  if (!timingSafeEqualHex(expectedMac, params.approvalMac)) {
-    return { valid: false, reason: "APPROVAL_MAC_MISMATCH" };
+  let sigBuf: Buffer;
+  try {
+    sigBuf = Buffer.from(envelope.sig, "base64url");
+  } catch {
+    return { valid: false, reason: "APPROVAL_SIGNATURE_MALFORMED" };
+  }
+  if (sigBuf.length !== 64) {
+    return { valid: false, reason: "APPROVAL_SIGNATURE_MALFORMED" };
+  }
+
+  const signingInput = buildApprovalSigningInput({
+    keyId: envelope.keyId,
+    taskId: params.meta.taskId,
+    approvalHash: actualHash,
+    expiresAt: params.meta.expiresAt,
+  });
+
+  let verified = false;
+  try {
+    verified = crypto.verify(
+      null,
+      Buffer.from(signingInput, "utf8"),
+      keyRes.publicKey,
+      sigBuf
+    );
+  } catch {
+    verified = false;
+  }
+
+  if (!verified) {
+    return { valid: false, reason: "APPROVAL_SIGNATURE_INVALID" };
   }
 
   return { valid: true };
@@ -216,28 +458,25 @@ export interface ApprovalVerificationDiagnostics {
   taskId: string;
   keySource: string;
   keyConfigured: boolean;
-  keyLength: number;
+  keyId: string | null;
+  expectedKeyId: string | null;
   keyFingerprint: string | null;
+  envelopeVersion: number | null;
+  algorithm: string | null;
   approvalHashPrefix: string;
-  receivedMacPrefix: string;
-  expectedMacPrefix: string | null;
-  receivedMacLength: number;
-  expectedMacLength: number;
+  sigPrefix: string;
+  sigLength: number;
   expiresAt: number;
   canonicalPayloadBytes: number;
   hashMatched: boolean;
-  macMatched: boolean;
+  sigVerified: boolean;
   valid: boolean;
   reason: string | null;
 }
 
-function shortSha256Prefix(value: string, len = 12): string {
-  return crypto.createHash("sha256").update(value, "utf8").digest("hex").slice(0, len);
-}
-
 /**
- * TEMPORARY safe diagnostic helper for APPROVAL_MAC_MISMATCH investigation.
- * Never includes raw secrets, full MACs, or full approval payloads.
+ * Safe diagnostic helper for Ed25519 approval verification.
+ * Never includes private keys, full signatures, or full approval payloads.
  */
 export function buildApprovalDiagnostics(params: {
   meta: Pick<
@@ -245,25 +484,22 @@ export function buildApprovalDiagnostics(params: {
     "taskId" | "riskTier" | "sensitivity" | "target" | "expiresAt" | "approvalHash"
   >;
   steps: ComputerStep[];
-  approvalMac: string;
-  approvalSecret?: string | null;
-  secretSource?: string;
+  approvalSignature?: ApprovalSignatureEnvelope | null;
+  legacyApprovalMac?: string;
+  approvalPublicKey?: string | null;
+  approvalPrivateKey?: string | null;
+  expectedKeyId?: string | null;
+  keySource?: string;
   nowMs?: number;
 }): ApprovalVerificationDiagnostics {
-  const now = params.nowMs ?? Date.now();
-  const rawSecret =
-    params.approvalSecret !== undefined
-      ? params.approvalSecret
-      : getAgentConfig().approvalSecret;
-  const trimmedSecret = typeof rawSecret === "string" ? rawSecret.trim() : "";
-
-  let validSecret: string | null = null;
-  let secretErrReason: string | null = null;
-  try {
-    validSecret = requireDedicatedApprovalSecret(params.approvalSecret);
-  } catch {
-    secretErrReason = "APPROVAL_SECRET_UNCONFIGURED";
-  }
+  const envelope = params.approvalSignature;
+  const keyRes = resolveVerificationPublicKey({
+    approvalPublicKey: params.approvalPublicKey,
+    approvalPrivateKey: params.approvalPrivateKey,
+  });
+  const keyFingerprint = keyRes.ok
+    ? computePublicKeyFingerprint(keyRes.publicKey)
+    : null;
 
   const reconstructed = buildCanonicalApprovalPayload({
     taskId: params.meta.taskId,
@@ -280,52 +516,52 @@ export function buildApprovalDiagnostics(params: {
     .digest("hex");
   const hashMatched = timingSafeEqualHex(actualHash, params.meta.approvalHash);
 
-  let expectedMac: string | null = null;
-  let macMatched = false;
-  if (validSecret) {
-    const macInput = `${params.meta.taskId}:${actualHash}:${params.meta.expiresAt}`;
-    expectedMac = crypto
-      .createHmac("sha256", validSecret)
-      .update(macInput, "utf8")
-      .digest("hex");
-    macMatched = timingSafeEqualHex(expectedMac, params.approvalMac);
-  }
+  const check = verifyApprovalIntegrity({
+    meta: params.meta,
+    steps: params.steps,
+    approvalSignature: params.approvalSignature,
+    legacyApprovalMac: params.legacyApprovalMac,
+    approvalPublicKey: params.approvalPublicKey,
+    approvalPrivateKey: params.approvalPrivateKey,
+    expectedKeyId: params.expectedKeyId,
+    nowMs: params.nowMs,
+  });
 
-  let reason: string | null = null;
-  let valid = false;
-  if (now > params.meta.expiresAt) {
-    reason = "APPROVAL_EXPIRED";
-  } else if (secretErrReason) {
-    reason = secretErrReason;
-  } else if (!hashMatched) {
-    reason = "APPROVAL_HASH_MISMATCH";
-  } else if (!macMatched) {
-    reason = "APPROVAL_MAC_MISMATCH";
-  } else {
-    valid = true;
-  }
+  const expectedKeyId =
+    params.expectedKeyId !== undefined
+      ? params.expectedKeyId
+      : getAgentConfig().approvalKeyId;
 
   return {
     vercelEnv: process.env.VERCEL_ENV || null,
     vercelGitCommitSha: process.env.VERCEL_GIT_COMMIT_SHA || null,
     taskId: params.meta.taskId,
-    keySource: params.secretSource || (params.approvalSecret !== undefined ? "override" : "env_var"),
-    keyConfigured: Boolean(trimmedSecret),
-    keyLength: trimmedSecret.length,
-    keyFingerprint: trimmedSecret ? shortSha256Prefix(trimmedSecret) : null,
+    keySource:
+      params.keySource ||
+      (params.approvalPublicKey !== undefined
+        ? "override_public"
+        : params.approvalPrivateKey !== undefined
+          ? "override_private"
+          : "env_var"),
+    keyConfigured: keyRes.ok,
+    keyId: envelope && typeof envelope.keyId === "string" ? envelope.keyId : null,
+    expectedKeyId: expectedKeyId || null,
+    keyFingerprint,
+    envelopeVersion:
+      envelope && typeof envelope.v === "number" ? envelope.v : null,
+    algorithm:
+      envelope && typeof envelope.alg === "string" ? envelope.alg : null,
     approvalHashPrefix: actualHash.slice(0, 12),
-    receivedMacPrefix:
-      typeof params.approvalMac === "string" ? params.approvalMac.slice(0, 12) : "",
-    expectedMacPrefix: expectedMac ? expectedMac.slice(0, 12) : null,
-    receivedMacLength:
-      typeof params.approvalMac === "string" ? params.approvalMac.length : 0,
-    expectedMacLength: expectedMac ? expectedMac.length : 0,
+    sigPrefix:
+      envelope && typeof envelope.sig === "string" ? envelope.sig.slice(0, 12) : "",
+    sigLength:
+      envelope && typeof envelope.sig === "string" ? envelope.sig.length : 0,
     expiresAt: params.meta.expiresAt,
     canonicalPayloadBytes: Buffer.byteLength(canonical, "utf8"),
     hashMatched,
-    macMatched,
-    valid,
-    reason,
+    sigVerified: check.valid,
+    valid: check.valid,
+    reason: check.reason || null,
   };
 }
 
