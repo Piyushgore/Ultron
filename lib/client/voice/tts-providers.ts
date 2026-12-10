@@ -1,5 +1,11 @@
+import {
+  APPROVED_KOKORO_WEB_VOICES,
+  isKokoroWebSupported,
+} from "./kokoro-web";
+
 export type TtsProviderId =
   | "kokoro_local"
+  | "kokoro_web"
   | "piper_local"
   | "elevenlabs"
   | "browser_fallback";
@@ -104,7 +110,8 @@ function splitLongSentence(sentence: string, maxChunkLength: number): string[] {
 }
 
 export async function probeTtsProviders(
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  kokoroWebSupported: boolean = isKokoroWebSupported()
 ): Promise<TtsProviderStatus[]> {
   const [kokoroRes, piperRes, elevenRes] = await Promise.all([
     fetchFn("/api/tts/kokoro", { method: "GET", cache: "no-store" })
@@ -166,6 +173,17 @@ export async function probeTtsProviders(
     candidates: Array.isArray(piperRes?.candidates) ? piperRes.candidates : [],
   };
 
+  const kokoroWebStatus: TtsProviderStatus = {
+    provider: "kokoro_web",
+    available: kokoroWebSupported,
+    label: "Kokoro Cloud/Browser (WebAssembly)",
+    voiceLabel: "ULTRON Cinematic Male (am_michael — Browser ONNX)",
+    reason: kokoroWebSupported
+      ? undefined
+      : "WebAssembly audio synthesis is unavailable in this environment.",
+    kokoroVoices: [...APPROVED_KOKORO_WEB_VOICES],
+  };
+
   const browserStatus: TtsProviderStatus = {
     provider: "browser_fallback",
     available: false,
@@ -174,7 +192,13 @@ export async function probeTtsProviders(
     reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
   };
 
-  return [kokoroStatus, piperStatus, elevenStatus, browserStatus];
+  return [
+    kokoroStatus,
+    kokoroWebStatus,
+    piperStatus,
+    elevenStatus,
+    browserStatus,
+  ];
 }
 
 export function selectActiveTtsProvider(
@@ -190,6 +214,7 @@ export function selectActiveTtsProvider(
 
   const priority: TtsProviderId[] = [
     "kokoro_local",
+    "kokoro_web",
     "piper_local",
     "elevenlabs",
   ];

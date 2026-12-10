@@ -168,11 +168,13 @@ export function VoiceStatusBar(props: {
               ULTRON Speaking (
               {snapshot.activeTtsProvider === "kokoro_local"
                 ? "Kokoro Neural"
-                : snapshot.activeTtsProvider === "piper_local"
-                  ? "Piper Fallback"
-                  : snapshot.activeTtsProvider === "elevenlabs"
-                    ? "ElevenLabs"
-                    : "Browser Fallback"}
+                : snapshot.activeTtsProvider === "kokoro_web"
+                  ? "Kokoro Browser ONNX"
+                  : snapshot.activeTtsProvider === "piper_local"
+                    ? "Piper Fallback"
+                    : snapshot.activeTtsProvider === "elevenlabs"
+                      ? "ElevenLabs"
+                      : "Unavailable"}
               )
             </span>
           )}
@@ -215,12 +217,12 @@ export function VoiceStatusBar(props: {
               <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] text-zinc-300">
                 {snapshot.activeTtsProvider === "kokoro_local"
                   ? "Kokoro ONNX (Local)"
-                  : snapshot.activeTtsProvider === "piper_local"
-                    ? "Local Neural (Piper)"
-                    : snapshot.activeTtsProvider === "elevenlabs"
-                      ? "ElevenLabs (Free Quota)"
-                      : snapshot.activeTtsProvider === "browser_fallback"
-                        ? "Browser Fallback"
+                  : snapshot.activeTtsProvider === "kokoro_web"
+                    ? "Kokoro ONNX (Cloud/Browser)"
+                    : snapshot.activeTtsProvider === "piper_local"
+                      ? "Local Neural (Piper)"
+                      : snapshot.activeTtsProvider === "elevenlabs"
+                        ? "ElevenLabs (Free Quota)"
                         : "Unavailable"}
               </span>
             </div>

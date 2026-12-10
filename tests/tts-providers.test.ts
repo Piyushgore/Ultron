@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  APPROVED_KOKORO_WEB_VOICES,
+  clampKokoroWebSpeed,
+  resolveKokoroWebVoice,
+  synthesizeKokoroWebBlob,
+} from "@/lib/client/voice/kokoro-web";
 import { checkElevenLabsEntitlement } from "@/lib/server/tts/elevenlabs";
 import {
   UltronVoiceEngine,
@@ -788,4 +794,107 @@ test("ElevenLabs entitlement: accepts TTS-scoped keys missing user_read while re
     { apiKey: "mock-invalid-key" }
   );
   assert.equal(invalidResult.available, false);
+});
+
+test("Kokoro Web (Cloud/Browser): enforces male-only voices, speed 0.88, and cloud fallback", async () => {
+  assert.equal(resolveKokoroWebVoice("af_bella"), "am_michael");
+  assert.equal(resolveKokoroWebVoice("bm_george"), "bm_george");
+  assert.equal(clampKokoroWebSpeed(1), 0.88);
+  assert.ok(
+    APPROVED_KOKORO_WEB_VOICES.every(
+      (v) => !v.id.startsWith("af_") && !v.id.startsWith("bf_")
+    )
+  );
+
+  const blob = await synthesizeKokoroWebBlob("Cloud systems online, Sir.", {
+    voice: "af_heart",
+    rate: 1,
+    loadInstance: async () => ({
+      generate: async (_text, opts) => {
+        assert.equal(opts?.voice, "am_michael");
+        assert.equal(opts?.speed, 0.88);
+        return { toBlob: () => new Blob(["RIFF_WAV"], { type: "audio/wav" }) };
+      },
+    }),
+  });
+  assert.ok(blob.size > 0);
+
+  let usedWeb = false;
+  let usedEleven = false;
+  let shouldFailWeb = false;
+
+  const engine = new UltronVoiceEngine({
+    env: {
+      kokoroWebSupported: true,
+      kokoroWebSynthesize: async () => {
+        usedWeb = true;
+        if (shouldFailWeb) {
+          throw new Error("WASM unavailable");
+        }
+        return new Blob(["RIFF_WAV"], { type: "audio/wav" });
+      },
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+          return new Response(
+            JSON.stringify({ available: false, reason: "Cloud deployment" }),
+            { status: 200 }
+          );
+        }
+        if (init?.method === "GET" && url.endsWith("/api/tts/local")) {
+          return new Response(
+            JSON.stringify({ available: false, reason: "Cloud deployment" }),
+            { status: 200 }
+          );
+        }
+        if (init?.method === "GET" && url.endsWith("/api/tts")) {
+          return new Response(
+            JSON.stringify({
+              available: true,
+              provider: "elevenlabs",
+              voiceLabel: "ElevenLabs (TTS-Scoped Key)",
+            }),
+            { status: 200 }
+          );
+        }
+        usedEleven = true;
+        return new Response(new Blob(["MP3"], { type: "audio/mpeg" }), {
+          status: 200,
+        });
+      },
+      createObjectURL: () => "blob:mock-web",
+      revokeObjectURL: () => {},
+      createAudio: () => {
+        const p: AudioPlayerLike = {
+          volume: 1,
+          src: "blob:mock-web",
+          onplay: null,
+          onended: null,
+          onerror: null,
+          play: async () => {
+            p.onplay?.();
+            p.onended?.();
+          },
+          pause: () => {},
+        };
+        return p;
+      },
+    },
+    onSubmitTranscript: () => {},
+  });
+
+  await engine.refreshTtsProviders();
+  assert.equal(engine.getSnapshot().activeTtsProvider, "kokoro_web");
+  assert.equal(engine.getSnapshot().settings.kokoroVoiceId, "am_michael");
+
+  engine.speakResponse("Cloud Kokoro check, Sir.");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(usedWeb, true);
+  assert.equal(usedEleven, false);
+
+  shouldFailWeb = true;
+  engine.speakResponse("Fallback to ElevenLabs check, Sir.");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(usedEleven, true);
+  engine.dispose();
 });

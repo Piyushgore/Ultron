@@ -153,4 +153,9 @@ export interface VoiceEnvironment {
   createAudio?: (src: string) => AudioPlayerLike;
   createObjectURL?: (blob: Blob) => string;
   revokeObjectURL?: (url: string) => void;
+  kokoroWebSupported?: boolean;
+  kokoroWebSynthesize?: (
+    text: string,
+    options: { voice?: string | null; rate?: number; signal: AbortSignal }
+  ) => Promise<Blob>;
 }

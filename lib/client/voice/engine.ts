@@ -1,3 +1,7 @@
+import {
+  isKokoroWebSupported,
+  synthesizeKokoroWebBlob,
+} from "./kokoro-web";
 import { isLikelySelfEcho, prepareSpokenText } from "./speech-text";
 import {
   probeTtsProviders,
@@ -275,8 +279,10 @@ export class UltronVoiceEngine {
   }
 
   async refreshTtsProviders(): Promise<TtsProviderStatus[]> {
+    const kokoroWebOk =
+      this.env.kokoroWebSupported ?? isKokoroWebSupported();
     const statuses = this.env.fetchFn
-      ? await probeTtsProviders(this.env.fetchFn)
+      ? await probeTtsProviders(this.env.fetchFn, kokoroWebOk)
       : [
           {
             provider: "kokoro_local" as const,
@@ -316,14 +322,15 @@ export class UltronVoiceEngine {
       this.snapshot.settings.ttsProviderPreference
     );
     const kokoroStatus = statuses.find((s) => s.provider === "kokoro_local");
+    const kokoroWebStatus = statuses.find((s) => s.provider === "kokoro_web");
     const piperStatus = statuses.find((s) => s.provider === "piper_local");
     const elevenStatus = statuses.find((s) => s.provider === "elevenlabs");
     const reason =
-      active?.provider === "browser_fallback"
+      !active
         ? kokoroStatus?.reason || piperStatus?.reason || elevenStatus?.reason || null
-        : active?.provider === "piper_local"
+        : active.provider === "piper_local"
           ? kokoroStatus?.reason || null
-          : active?.provider === "elevenlabs"
+          : active.provider === "elevenlabs"
             ? kokoroStatus?.reason || piperStatus?.reason || null
             : null;
 
@@ -332,7 +339,10 @@ export class UltronVoiceEngine {
       synthesisSupported: Boolean(active),
     };
 
-    const kokoroVoices = kokoroStatus?.kokoroVoices ?? [];
+    const kokoroVoices =
+      kokoroStatus?.kokoroVoices && kokoroStatus.kokoroVoices.length > 0
+        ? kokoroStatus.kokoroVoices
+        : (kokoroWebStatus?.kokoroVoices ?? []);
     const selectedKokoro = kokoroVoices.find(
       (v) => v.id === this.snapshot.settings.kokoroVoiceId
     );
@@ -341,7 +351,8 @@ export class UltronVoiceEngine {
       (c) => c.id === this.snapshot.settings.piperCandidateId && c.available
     );
     const activeVoiceLabel =
-      active?.provider === "kokoro_local" && selectedKokoro
+      (active?.provider === "kokoro_local" || active?.provider === "kokoro_web") &&
+      selectedKokoro
         ? selectedKokoro.label
         : active?.provider === "piper_local" && selectedCandidate
           ? selectedCandidate.label
@@ -392,7 +403,8 @@ export class UltronVoiceEngine {
       (c) => c.id === next.piperCandidateId && c.available
     );
     const activeVoiceLabel =
-      active?.provider === "kokoro_local" && selectedKokoro
+      (active?.provider === "kokoro_local" || active?.provider === "kokoro_web") &&
+      selectedKokoro
         ? selectedKokoro.label
         : active?.provider === "piper_local" && selectedCandidate
           ? selectedCandidate.label
@@ -896,6 +908,18 @@ export class UltronVoiceEngine {
     }
 
     if (
+      active?.provider === "kokoro_web" &&
+      this.env.createAudio
+    ) {
+      void this.speakWithAudioProvider(
+        "kokoro_web",
+        spokenText,
+        this.snapshot.settings.piperCandidateId
+      );
+      return;
+    }
+
+    if (
       (active?.provider === "kokoro_local" ||
         active?.provider === "elevenlabs" ||
         active?.provider === "piper_local") &&
@@ -925,7 +949,7 @@ export class UltronVoiceEngine {
   }
 
   private async speakWithAudioProvider(
-    provider: "kokoro_local" | "elevenlabs" | "piper_local",
+    provider: "kokoro_local" | "kokoro_web" | "elevenlabs" | "piper_local",
     spokenText: string,
     candidateId?: string | null
   ): Promise<void> {
@@ -949,18 +973,28 @@ export class UltronVoiceEngine {
           return;
         }
 
-        const blob = await synthesizeRemoteAudioBlob(
-          provider,
-          chunk,
-          this.snapshot.settings.rate,
-          controller.signal,
-          this.env.fetchFn!,
-          {
-            kokoroVoice: this.snapshot.settings.kokoroVoiceId,
-            candidateId,
-            mastering: this.snapshot.settings.audioMastering,
-          }
-        );
+        const blob =
+          provider === "kokoro_web"
+            ? await (this.env.kokoroWebSynthesize ?? synthesizeKokoroWebBlob)(
+                chunk,
+                {
+                  voice: this.snapshot.settings.kokoroVoiceId,
+                  rate: this.snapshot.settings.rate,
+                  signal: controller.signal,
+                }
+              )
+            : await synthesizeRemoteAudioBlob(
+                provider,
+                chunk,
+                this.snapshot.settings.rate,
+                controller.signal,
+                this.env.fetchFn!,
+                {
+                  kokoroVoice: this.snapshot.settings.kokoroVoiceId,
+                  candidateId,
+                  mastering: this.snapshot.settings.audioMastering,
+                }
+              );
 
         if (
           this.disposed ||
@@ -1071,7 +1105,29 @@ export class UltronVoiceEngine {
       }
       this.activeAudioUrl = null;
 
-      if (provider === "kokoro_local" || provider === "elevenlabs") {
+      if (provider === "kokoro_local") {
+        const webStatus = this.snapshot.ttsProviders.find(
+          (p) => p.provider === "kokoro_web"
+        );
+        if (webStatus?.available) {
+          this.emit({
+            ttsAvailabilityReason:
+              "Switched to in-browser Kokoro WebAssembly.",
+          });
+          await this.speakWithAudioProvider(
+            "kokoro_web",
+            spokenText,
+            this.snapshot.settings.piperCandidateId
+          );
+          return;
+        }
+      }
+
+      if (
+        provider === "kokoro_local" ||
+        provider === "kokoro_web" ||
+        provider === "elevenlabs"
+      ) {
         const piperStatus = this.snapshot.ttsProviders.find(
           (p) => p.provider === "piper_local"
         );
@@ -1084,6 +1140,25 @@ export class UltronVoiceEngine {
           });
           await this.speakWithAudioProvider(
             "piper_local",
+            spokenText,
+            this.snapshot.settings.piperCandidateId
+          );
+          return;
+        }
+        const elevenStatus = this.snapshot.ttsProviders.find(
+          (p) => p.provider === "elevenlabs"
+        );
+        if (
+          provider !== "elevenlabs" &&
+          elevenStatus?.available &&
+          this.env.fetchFn
+        ) {
+          this.emit({
+            ttsAvailabilityReason:
+              "Fallback to ElevenLabs cloud TTS.",
+          });
+          await this.speakWithAudioProvider(
+            "elevenlabs",
             spokenText,
             this.snapshot.settings.piperCandidateId
           );
