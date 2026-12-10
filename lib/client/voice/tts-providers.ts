@@ -104,8 +104,7 @@ function splitLongSentence(sentence: string, maxChunkLength: number): string[] {
 }
 
 export async function probeTtsProviders(
-  fetchFn: typeof fetch = fetch,
-  browserSynthesisSupported = false
+  fetchFn: typeof fetch = fetch
 ): Promise<TtsProviderStatus[]> {
   const [kokoroRes, piperRes, elevenRes] = await Promise.all([
     fetchFn("/api/tts/kokoro", { method: "GET", cache: "no-store" })
@@ -169,12 +168,10 @@ export async function probeTtsProviders(
 
   const browserStatus: TtsProviderStatus = {
     provider: "browser_fallback",
-    available: browserSynthesisSupported,
-    label: "Browser Fallback (Web Speech)",
-    voiceLabel: "System Browser Voice (Fallback)",
-    reason: browserSynthesisSupported
-      ? undefined
-      : "Browser speechSynthesis is unavailable.",
+    available: false,
+    label: "Browser Fallback (Disabled)",
+    voiceLabel: "Disabled",
+    reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
   };
 
   return [kokoroStatus, piperStatus, elevenStatus, browserStatus];
@@ -184,7 +181,7 @@ export function selectActiveTtsProvider(
   statuses: TtsProviderStatus[],
   preference: TtsProviderPreference = "auto"
 ): TtsProviderStatus | null {
-  if (preference !== "auto") {
+  if (preference !== "auto" && preference !== "browser_fallback") {
     const preferred = statuses.find(
       (item) => item.provider === preference && item.available
     );
@@ -195,7 +192,6 @@ export function selectActiveTtsProvider(
     "kokoro_local",
     "piper_local",
     "elevenlabs",
-    "browser_fallback",
   ];
   for (const id of priority) {
     const match = statuses.find((item) => item.provider === id && item.available);

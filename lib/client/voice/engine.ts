@@ -186,12 +186,10 @@ export class UltronVoiceEngine {
       },
       {
         provider: "browser_fallback",
-        available: capabilities.synthesisSupported,
-        label: "Browser Fallback (Web Speech)",
-        voiceLabel: "System Browser Voice (Fallback)",
-        reason: capabilities.synthesisSupported
-          ? undefined
-          : "Browser speechSynthesis is unavailable.",
+        available: false,
+        label: "Browser Fallback (Disabled)",
+        voiceLabel: "Disabled",
+        reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
       },
     ];
     const initialActive = selectActiveTtsProvider(
@@ -277,18 +275,15 @@ export class UltronVoiceEngine {
   }
 
   async refreshTtsProviders(): Promise<TtsProviderStatus[]> {
-    const browserSupported = Boolean(
-      this.env.speechSynthesis && this.env.SpeechSynthesisUtterance
-    );
     const statuses = this.env.fetchFn
-      ? await probeTtsProviders(this.env.fetchFn, browserSupported)
+      ? await probeTtsProviders(this.env.fetchFn)
       : [
           {
-            provider: "elevenlabs" as const,
+            provider: "kokoro_local" as const,
             available: false,
-            label: "ElevenLabs (Free Quota)",
-            voiceLabel: "ElevenLabs",
-            reason: "Network fetch unavailable.",
+            label: "Kokoro ONNX (Local Neural)",
+            voiceLabel: "ULTRON Cinematic Male (am_michael)",
+            reason: "Local TTS API unavailable.",
           },
           {
             provider: "piper_local" as const,
@@ -299,13 +294,18 @@ export class UltronVoiceEngine {
             reason: "Local TTS API unavailable.",
           },
           {
+            provider: "elevenlabs" as const,
+            available: false,
+            label: "ElevenLabs (Free Quota)",
+            voiceLabel: "ElevenLabs",
+            reason: "Network fetch unavailable.",
+          },
+          {
             provider: "browser_fallback" as const,
-            available: browserSupported,
-            label: "Browser Fallback (Web Speech)",
-            voiceLabel: "System Browser Voice (Fallback)",
-            reason: browserSupported
-              ? undefined
-              : "Browser speechSynthesis is unavailable.",
+            available: false,
+            label: "Browser Fallback (Disabled)",
+            voiceLabel: "Disabled",
+            reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
           },
         ];
 
@@ -910,7 +910,18 @@ export class UltronVoiceEngine {
       return;
     }
 
-    this.speakWithBrowserSynthesis(spokenText, false);
+    // Never fall back to browser SpeechSynthesis voice
+    this.currentSpokenText = "";
+    if (this.snapshot.continuousActive) {
+      this.startRecognitionSession({ mode: "continuous" });
+    } else {
+      this.emit({
+        state: "IDLE",
+        error:
+          this.snapshot.ttsAvailabilityReason ||
+          "Neural TTS is unavailable; text response remains in chat.",
+      });
+    }
   }
 
   private async speakWithAudioProvider(
@@ -1080,16 +1091,12 @@ export class UltronVoiceEngine {
         }
       }
 
-      if (this.env.speechSynthesis && this.env.SpeechSynthesisUtterance) {
-        this.speakWithBrowserSynthesis(spokenText, false);
-        return;
-      }
-
+      // Never fall back to browser SpeechSynthesis voice
       this.currentSpokenText = "";
       const msg =
         error instanceof Error
           ? error.message
-          : "Voice playback failed; full response remains in chat.";
+          : "Neural voice playback failed; full response remains in chat.";
       this.emit({ error: msg });
       if (this.snapshot.continuousActive) {
         this.startRecognitionSession({ mode: "continuous" });

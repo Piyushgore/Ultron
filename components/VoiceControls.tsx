@@ -12,7 +12,6 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import { isLikelyFemaleVoice } from "@/lib/client/voice/engine";
 import type { TtsProviderPreference } from "@/lib/client/voice/tts-providers";
 import type { VoiceEngineSnapshot, VoiceSettings } from "@/lib/client/voice/types";
 
@@ -41,7 +40,6 @@ export function VoiceStatusBar(props: {
   const [auditionScript, setAuditionScript] = useState<
     "primary" | "warning" | "introduction"
   >("primary");
-  const maleBrowserVoices = snapshot.voices.filter((v) => !isLikelyFemaleVoice(v));
 
   const isListening = snapshot.state === "LISTENING";
   const isSpeaking = snapshot.state === "SPEAKING";
@@ -238,11 +236,13 @@ export function VoiceStatusBar(props: {
                 className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
               >
                 <option value="auto">Auto (Best Free Neural)</option>
-                {snapshot.ttsProviders.map((p) => (
-                  <option key={p.provider} value={p.provider} disabled={!p.available}>
-                    {p.label} {p.available ? "" : "(Unavailable)"}
-                  </option>
-                ))}
+                {snapshot.ttsProviders
+                  .filter((p) => p.provider !== "browser_fallback")
+                  .map((p) => (
+                    <option key={p.provider} value={p.provider} disabled={!p.available}>
+                      {p.label} {p.available ? "" : "(Unavailable)"}
+                    </option>
+                  ))}
               </select>
             </label>
 
@@ -266,27 +266,6 @@ export function VoiceStatusBar(props: {
                 </select>
               </label>
             )}
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-zinc-400">
-                Browser Fallback Voice
-              </span>
-              <select
-                value={snapshot.settings.voiceURI || ""}
-                onChange={(e) =>
-                  onUpdateSettings({ voiceURI: e.target.value || null })
-                }
-                disabled={!snapshot.capabilities.synthesisSupported}
-                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
-              >
-                <option value="">Auto (Calm Male English)</option>
-                {maleBrowserVoices.map((v) => (
-                  <option key={v.voiceURI} value={v.voiceURI}>
-                    {v.name} ({v.lang})
-                  </option>
-                ))}
-              </select>
-            </label>
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-zinc-400">

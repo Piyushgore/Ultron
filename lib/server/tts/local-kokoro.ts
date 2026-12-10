@@ -373,7 +373,10 @@ export async function getLocalKokoroStatus(
     return {
       ...baseStatus,
       available: false,
-      reason: "Local Kokoro Python environment is not installed.",
+      reason:
+        env.VERCEL === "1"
+          ? "Local Kokoro TTS requires running ULTRON locally on the Linux host (unavailable in cloud deployments)."
+          : "Local Kokoro Python environment is not installed.",
     };
   }
 

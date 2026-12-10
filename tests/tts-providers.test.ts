@@ -153,7 +153,7 @@ test("TTS Provider Priority: prefers verified free ElevenLabs, else local Piper,
     );
   };
 
-  const statuses = await probeTtsProviders(mockFetchUnavailableEleven, true);
+  const statuses = await probeTtsProviders(mockFetchUnavailableEleven);
   const selected = selectActiveTtsProvider(statuses, "auto");
   assert.equal(selected?.provider, "piper_local");
   assert.notEqual(selected?.provider, "browser_fallback");
@@ -181,8 +181,8 @@ test("TTS Provider Priority: prefers verified free ElevenLabs, else local Piper,
     },
   ];
   assert.equal(
-    selectActiveTtsProvider(bothUnavailable, "auto")?.provider,
-    "browser_fallback"
+    selectActiveTtsProvider(bothUnavailable, "auto"),
+    null
   );
 });
 
@@ -318,7 +318,7 @@ test("UltronVoiceEngine: plays local Piper audio, supports audition, and aborts 
   engine.dispose();
 });
 
-test("UltronVoiceEngine: falls back to browser speechSynthesis when local Piper POST fails", async () => {
+test("UltronVoiceEngine: never falls back to browser speechSynthesis when local Piper POST fails", async () => {
   const spokenUtterances: SpeechSynthesisUtteranceLike[] = [];
   const synth: SpeechSynthesisLike = {
     speaking: false,
@@ -391,8 +391,9 @@ test("UltronVoiceEngine: falls back to browser speechSynthesis when local Piper 
   await engine.refreshTtsProviders();
   engine.speakResponse("Fallback verification, Sir.");
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(spokenUtterances.length, 1);
-  assert.equal(spokenUtterances[0].pitch, 0.85);
+  assert.equal(spokenUtterances.length, 0);
+  assert.equal(engine.getSnapshot().state, "IDLE");
+  assert.match(engine.getSnapshot().error || "", /Piper failed|Neural/i);
   engine.dispose();
 });
 
@@ -474,7 +475,7 @@ test("Male-only fallback enforcement: never selects a female browser voice", asy
   engine.speakResponse("System check, Sir.");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(spoke, false);
-  assert.match(engine.getSnapshot().error || "", /No male browser fallback voice/i);
+  assert.match(engine.getSnapshot().error || "", /Neural TTS is unavailable/i);
   engine.dispose();
 });
 

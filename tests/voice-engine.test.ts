@@ -11,6 +11,7 @@ import {
   prepareSpokenText,
 } from "@/lib/client/voice/speech-text";
 import type {
+  AudioPlayerLike,
   SpeechRecognitionLike,
   SpeechSynthesisLike,
   SpeechSynthesisUtteranceLike,
@@ -29,6 +30,8 @@ function createMockVoiceEnv(options?: {
 
   const createdRecognitions: Array<SpeechRecognitionLike & { started: boolean; aborted: boolean; stopped: boolean }> = [];
   const spokenUtterances: SpeechSynthesisUtteranceLike[] = [];
+  const createdAudios: Array<AudioPlayerLike & { paused: boolean; spokenText: string }> = [];
+  const postedTexts: string[] = [];
   const voicesChangedListeners = new Set<() => void>();
   let cancelCount = 0;
   let tracksStopped = 0;
@@ -100,7 +103,52 @@ function createMockVoiceEnv(options?: {
   const env: VoiceEnvironment = {
     ...(recognitionSupported ? { SpeechRecognition: MockRecognition } : {}),
     ...(synthesisSupported
-      ? { speechSynthesis: synth, SpeechSynthesisUtterance: MockUtterance }
+      ? {
+          speechSynthesis: synth,
+          SpeechSynthesisUtterance: MockUtterance,
+          fetchFn: async (input, init) => {
+            const url = String(input);
+            if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+              return new Response(
+                JSON.stringify({
+                  available: true,
+                  provider: "kokoro_local",
+                  voiceId: "am_michael",
+                  voiceLabel: "ULTRON Cinematic Male (am_michael)",
+                }),
+                { status: 200 }
+              );
+            }
+            if (init?.method === "GET") {
+              return new Response(JSON.stringify({ available: false }), { status: 200 });
+            }
+            const body = JSON.parse(String(init?.body || "{}"));
+            postedTexts.push(String(body.text || ""));
+            return new Response(new Blob(["RIFF_WAV"], { type: "audio/wav" }), { status: 200 });
+          },
+          createObjectURL: () => `blob:mock-${createdAudios.length + 1}`,
+          revokeObjectURL: () => {},
+          createAudio: (src: string) => {
+            const player: AudioPlayerLike & { paused: boolean; spokenText: string } = {
+              volume: 1,
+              src,
+              paused: false,
+              spokenText: postedTexts.at(-1) || "",
+              onplay: null,
+              onended: null,
+              onerror: null,
+              play: async () => {
+                player.onplay?.();
+              },
+              pause: () => {
+                player.paused = true;
+                cancelCount += 1;
+              },
+            };
+            createdAudios.push(player);
+            return player;
+          },
+        }
       : {}),
     mediaDevices: {
       getUserMedia: async () => {
@@ -116,6 +164,7 @@ function createMockVoiceEnv(options?: {
     env,
     createdRecognitions,
     spokenUtterances,
+    createdAudios,
     voicesChangedListeners,
     getCancelCount: () => cancelCount,
     getTracksStopped: () => tracksStopped,
@@ -263,11 +312,15 @@ test("Continuous conversation submits once, speaks response, resumes listening, 
   assert.deepEqual(submitted, ["Good morning ULTRON"]);
   assert.equal(engine.getSnapshot().state, "PROCESSING");
 
+  await engine.refreshTtsProviders();
+
   // Speak completed response -> resumes listening on end
   engine.speakResponse("Good morning, Sir. All systems are nominal.");
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(engine.getSnapshot().state, "SPEAKING");
-  assert.equal(mock.spokenUtterances.length, 1);
-  mock.spokenUtterances[0]!.onend?.();
+  assert.equal(mock.createdAudios.length, 1);
+  mock.createdAudios[0]!.onended?.();
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(engine.getSnapshot().state, "LISTENING");
 
   // End conversation stops everything
@@ -299,8 +352,10 @@ test("Interruption (barge-in) cancels speech while blocking self-echo feedback l
     },
   });
 
+  await engine.refreshTtsProviders();
   await engine.startContinuousSession();
   engine.speakResponse("Sir, your afternoon schedule is completely clear today.");
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(engine.getSnapshot().state, "SPEAKING");
 
   const bargeInRec = mock.createdRecognitions.at(-1)!;
@@ -335,7 +390,7 @@ test("Interruption (barge-in) cancels speech while blocking self-echo feedback l
   engine.dispose();
 });
 
-test("Speech text preparation, voice selection, error fallback, and dispose cleanup preserve Identity Protocol truth", () => {
+test("Speech text preparation, voice selection, error fallback, and dispose cleanup preserve Identity Protocol truth", async () => {
   // Preserves capability unavailability truth while stripping markdown/code/IDs
   const unavailableSpoken = prepareSpokenText(COMPUTER_UNAVAILABLE_RESPONSE);
   assert.equal(unavailableSpoken, COMPUTER_UNAVAILABLE_RESPONSE);
@@ -358,20 +413,24 @@ test("Speech text preparation, voice selection, error fallback, and dispose clea
     env: mock.env,
     onSubmitTranscript: async () => undefined,
   });
+  await engine.refreshTtsProviders();
   assert.equal(mock.voicesChangedListeners.size, 1);
 
   // Synthesis error fallback retains text and recovers cleanly
   engine.speakResponse("Hello Sir.");
-  mock.spokenUtterances[0]!.onerror?.();
+  await new Promise((r) => setTimeout(r, 20));
+  mock.createdAudios[0]!.onerror?.();
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(engine.getSnapshot().state, "IDLE");
-  assert.match(engine.getSnapshot().error || "", /Voice playback failed/);
+  assert.match(engine.getSnapshot().error || "", /Audio playback failed|Neural/);
 
   // Chat failure fallback speaks naturally and recovers
   engine.notifyChatFailed("Provider timeout");
-  assert.match(mock.spokenUtterances[1]!.text, /Provider timeout/);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(mock.createdAudios[1]!.spokenText, /Provider timeout/);
 
   // Dispose removes listeners and ignores stale callbacks
   engine.dispose();
   assert.equal(mock.voicesChangedListeners.size, 0);
-  mock.spokenUtterances[1]!.onend?.();
+  mock.createdAudios[1]!.onended?.();
 });
