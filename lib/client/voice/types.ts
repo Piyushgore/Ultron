@@ -1,4 +1,5 @@
 import type {
+  KokoroVoiceChoice,
   PiperCandidateOption,
   TtsProviderId,
   TtsProviderPreference,
@@ -39,6 +40,7 @@ export interface VoiceSettings {
   interruptOnSpeech: boolean;
   lang: string;
   ttsProviderPreference: TtsProviderPreference;
+  kokoroVoiceId: string | null;
   piperCandidateId: string | null;
   audioMastering: boolean;
 }
@@ -54,6 +56,7 @@ export interface VoiceEngineSnapshot {
   capabilities: VoiceCapabilities;
   voices: VoiceOption[];
   ttsProviders: TtsProviderStatus[];
+  kokoroVoices: KokoroVoiceChoice[];
   piperCandidates: PiperCandidateOption[];
   activeTtsProvider: TtsProviderId | null;
   activeTtsVoiceLabel: string;

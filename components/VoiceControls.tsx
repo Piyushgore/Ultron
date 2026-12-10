@@ -160,11 +160,13 @@ export function VoiceStatusBar(props: {
           {isSpeaking && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 text-emerald-300">
               ULTRON Speaking (
-              {snapshot.activeTtsProvider === "piper_local"
-                ? "Local Neural"
-                : snapshot.activeTtsProvider === "elevenlabs"
-                  ? "ElevenLabs"
-                  : "Browser Fallback"}
+              {snapshot.activeTtsProvider === "kokoro_local"
+                ? "Kokoro Neural"
+                : snapshot.activeTtsProvider === "piper_local"
+                  ? "Piper Fallback"
+                  : snapshot.activeTtsProvider === "elevenlabs"
+                    ? "ElevenLabs"
+                    : "Browser Fallback"}
               )
             </span>
           )}
@@ -205,13 +207,15 @@ export function VoiceStatusBar(props: {
                 </span>
               </span>
               <span className="rounded-full border border-white/15 px-2 py-0.5 text-[10px] text-zinc-300">
-                {snapshot.activeTtsProvider === "piper_local"
-                  ? "Local Neural (Piper)"
-                  : snapshot.activeTtsProvider === "elevenlabs"
-                    ? "ElevenLabs (Free Quota)"
-                    : snapshot.activeTtsProvider === "browser_fallback"
-                      ? "Browser Fallback"
-                      : "Unavailable"}
+                {snapshot.activeTtsProvider === "kokoro_local"
+                  ? "Kokoro ONNX (Local)"
+                  : snapshot.activeTtsProvider === "piper_local"
+                    ? "Local Neural (Piper)"
+                    : snapshot.activeTtsProvider === "elevenlabs"
+                      ? "ElevenLabs (Free Quota)"
+                      : snapshot.activeTtsProvider === "browser_fallback"
+                        ? "Browser Fallback"
+                        : "Unavailable"}
               </span>
             </div>
             {snapshot.ttsAvailabilityReason && (
@@ -241,6 +245,27 @@ export function VoiceStatusBar(props: {
                 ))}
               </select>
             </label>
+
+            {snapshot.kokoroVoices.length > 0 && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-zinc-400">
+                  Kokoro Voice (Male)
+                </span>
+                <select
+                  value={snapshot.settings.kokoroVoiceId || "am_michael"}
+                  onChange={(e) =>
+                    onUpdateSettings({ kokoroVoiceId: e.target.value })
+                  }
+                  className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+                >
+                  {snapshot.kokoroVoices.map((kv) => (
+                    <option key={kv.id} value={kv.id}>
+                      {kv.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-zinc-400">

@@ -25,6 +25,17 @@ import {
   synthesizeLocalPiperWav,
 } from "@/lib/server/tts/local-piper";
 import {
+  APPROVED_KOKORO_VOICES,
+  DEFAULT_KOKORO_CLAUSE_PAUSE,
+  DEFAULT_KOKORO_LANG,
+  DEFAULT_KOKORO_SENTENCE_PAUSE,
+  DEFAULT_KOKORO_SPEED,
+  DEFAULT_KOKORO_VOICE,
+  getLocalKokoroStatus,
+  resolveKokoroVoice,
+  synthesizeLocalKokoroWav,
+} from "@/lib/server/tts/local-kokoro";
+import {
   PIPER_VOICE_CANDIDATES,
   getPiperCandidateSpec,
 } from "@/lib/server/tts/voice-candidates";
@@ -111,6 +122,16 @@ test("Local Piper: synthesizes WAV with clamped length_scale and cleans up temp 
 test("TTS Provider Priority: prefers verified free ElevenLabs, else local Piper, else browser fallback", async () => {
   const mockFetchUnavailableEleven: typeof fetch = async (input) => {
     const url = String(input);
+    if (url.endsWith("/api/tts/kokoro")) {
+      return new Response(
+        JSON.stringify({
+          available: false,
+          provider: "kokoro_local",
+          reason: "Kokoro not installed in test.",
+        }),
+        { status: 200 }
+      );
+    }
     if (url.endsWith("/api/tts")) {
       return new Response(
         JSON.stringify({
@@ -187,6 +208,16 @@ test("UltronVoiceEngine: plays local Piper audio, supports audition, and aborts 
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = String(input);
+    if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+      return new Response(
+        JSON.stringify({
+          available: false,
+          provider: "kokoro_local",
+          reason: "Kokoro unavailable in Piper playback test",
+        }),
+        { status: 200 }
+      );
+    }
     if (init?.method === "GET" && url.endsWith("/api/tts")) {
       return new Response(
         JSON.stringify({
@@ -327,6 +358,9 @@ test("UltronVoiceEngine: falls back to browser speechSynthesis when local Piper 
       SpeechSynthesisUtterance: MockUtterance,
       fetchFn: async (input, init) => {
         const url = String(input);
+        if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+          return new Response(JSON.stringify({ available: false }), { status: 200 });
+        }
         if (init?.method === "GET" && url.endsWith("/api/tts")) {
           return new Response(JSON.stringify({ available: false }), {
             status: 200,
@@ -450,6 +484,9 @@ test("Audition candidate: auditionVoice sends requested candidateId without over
     env: {
       fetchFn: async (input, init) => {
         const url = String(input);
+        if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+          return new Response(JSON.stringify({ available: false }), { status: 200 });
+        }
         if (init?.method === "GET" && url.endsWith("/api/tts")) {
           return new Response(JSON.stringify({ available: false }), { status: 200 });
         }
@@ -511,5 +548,212 @@ test("Audition candidate: auditionVoice sends requested candidateId without over
   assert.equal(posted[0]?.candidateId, "aru_05");
   assert.equal(posted[0]?.text, ULTRON_AUDITION_SCRIPTS.introduction);
   assert.equal(engine.getSnapshot().settings.piperCandidateId, null);
+  engine.dispose();
+});
+
+test("Local Kokoro: reports unavailable when python or model missing, and returns approved config when present", async () => {
+  const missingPython = await getLocalKokoroStatus(
+    { ULTRON_KOKORO_PYTHON: "/nonexistent/python" },
+    {
+      access: async () => {
+        throw new Error("ENOENT");
+      },
+    }
+  );
+  assert.equal(missingPython.available, false);
+  assert.match(missingPython.reason || "", /Python environment/i);
+
+  const missingModel = await getLocalKokoroStatus(
+    {
+      ULTRON_KOKORO_PYTHON: "/mock/kokoro/python",
+      ULTRON_KOKORO_MODEL: "/mock/kokoro/kokoro-v1.0.int8.onnx",
+      ULTRON_KOKORO_VOICES: "/mock/kokoro/voices.bin",
+    },
+    {
+      access: async (target) => {
+        if (target.endsWith(".onnx") || target.endsWith("voices.bin")) {
+          throw new Error("ENOENT");
+        }
+      },
+    }
+  );
+  assert.equal(missingModel.available, false);
+  assert.match(missingModel.reason || "", /model|voices\.bin/i);
+
+  const ready = await getLocalKokoroStatus(
+    {
+      ULTRON_KOKORO_PYTHON: "/mock/kokoro/python",
+      ULTRON_KOKORO_MODEL: "/mock/kokoro/kokoro-v1.0.int8.onnx",
+      ULTRON_KOKORO_VOICES: "/mock/kokoro/voices.bin",
+    },
+    { access: async () => {} }
+  );
+  assert.equal(ready.available, true);
+  assert.equal(ready.voiceId, DEFAULT_KOKORO_VOICE);
+  assert.equal(ready.lang, DEFAULT_KOKORO_LANG);
+  assert.equal(ready.speed, DEFAULT_KOKORO_SPEED);
+  assert.equal(ready.sentencePause, DEFAULT_KOKORO_SENTENCE_PAUSE);
+  assert.equal(ready.clausePause, DEFAULT_KOKORO_CLAUSE_PAUSE);
+  assert.ok(APPROVED_KOKORO_VOICES.every((v) => !v.id.startsWith("af_") && !v.id.startsWith("bf_")));
+});
+
+test("Local Kokoro: enforces male voice, approved pauses, sequential inference, and temp cleanup", async () => {
+  // Female voice IDs must fall back to am_michael
+  assert.equal(resolveKokoroVoice("af_bella").id, "am_michael");
+  assert.equal(resolveKokoroVoice("bf_emma").id, "am_michael");
+
+  let activeCalls = 0;
+  let maxConcurrent = 0;
+  const capturedParams: Array<{
+    voice: string;
+    lang: string;
+    speed: number;
+    sentencePause: number;
+    clausePause: number;
+  }> = [];
+  const fakeWav = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(64, 2)]);
+
+  const deps = {
+    access: async () => {},
+    runKokoro: async (args: {
+      voice: string;
+      lang: string;
+      speed: number;
+      sentencePause: number;
+      clausePause: number;
+    }) => {
+      activeCalls += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeCalls);
+      capturedParams.push({
+        voice: args.voice,
+        lang: args.lang,
+        speed: args.speed,
+        sentencePause: args.sentencePause,
+        clausePause: args.clausePause,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      activeCalls -= 1;
+    },
+    readFile: async () => fakeWav,
+    unlink: async () => {},
+  };
+
+  const [r1, r2] = await Promise.all([
+    synthesizeLocalKokoroWav("First sentence, Sir.", { voice: "af_heart", deps }),
+    synthesizeLocalKokoroWav("Second sentence, Sir.", { voice: "am_michael", deps }),
+  ]);
+
+  assert.equal(maxConcurrent, 1);
+  assert.equal(r1.voiceId, "am_michael");
+  assert.equal(r2.voiceId, "am_michael");
+  assert.equal(capturedParams[0].lang, "en-us");
+  assert.equal(capturedParams[0].speed, 0.88);
+  assert.equal(capturedParams[0].sentencePause, 0.4);
+  assert.equal(capturedParams[0].clausePause, 0.18);
+});
+
+test("Kokoro Provider Priority & Fallback: selects Kokoro first, falls back to Piper on Kokoro failure, and handles abort", async () => {
+  const postedUrls: string[] = [];
+  let failKokoro = false;
+  let kokoroAborted = false;
+
+  const engine = new UltronVoiceEngine({
+    env: {
+      fetchFn: async (input, init) => {
+        const url = String(input);
+        if (init?.method === "GET" && url.endsWith("/api/tts/kokoro")) {
+          return new Response(
+            JSON.stringify({
+              available: true,
+              provider: "kokoro_local",
+              voiceId: "am_michael",
+              voiceLabel: "ULTRON Cinematic Male (am_michael)",
+              voices: APPROVED_KOKORO_VOICES,
+            }),
+            { status: 200 }
+          );
+        }
+        if (init?.method === "GET" && url.endsWith("/api/tts/local")) {
+          return new Response(
+            JSON.stringify({
+              available: true,
+              provider: "piper_local",
+              voiceLabel: "ULTRON Northern Baseline",
+            }),
+            { status: 200 }
+          );
+        }
+        if (init?.method === "GET" && url.endsWith("/api/tts")) {
+          return new Response(JSON.stringify({ available: false }), { status: 200 });
+        }
+
+        postedUrls.push(url);
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (body.text.includes("ABORT_KOKORO")) {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              kokoroAborted = true;
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        }
+        if (url.endsWith("/api/tts/kokoro") && failKokoro) {
+          return new Response(JSON.stringify({ error: "Kokoro worker crashed" }), {
+            status: 500,
+          });
+        }
+        return new Response(new Blob(["RIFF_WAV"], { type: "audio/wav" }), {
+          status: 200,
+        });
+      },
+      createObjectURL: () => "blob:mock-kokoro",
+      revokeObjectURL: () => {},
+      createAudio: () => {
+        const p: AudioPlayerLike = {
+          volume: 1,
+          src: "blob:mock-kokoro",
+          onplay: null,
+          onended: null,
+          onerror: null,
+          play: async () => {
+            p.onplay?.();
+            p.onended?.();
+          },
+          pause: () => {},
+        };
+        return p;
+      },
+    },
+    onSubmitTranscript: () => {},
+  });
+
+  await engine.refreshTtsProviders();
+  assert.equal(engine.getSnapshot().activeTtsProvider, "kokoro_local");
+  assert.equal(engine.getSnapshot().settings.kokoroVoiceId, "am_michael");
+
+  // 1. Primary Kokoro playback
+  engine.speakResponse("Kokoro online, Sir.");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postedUrls[0], "/api/tts/kokoro");
+
+  // 2. Runtime Kokoro error falls back to Piper automatically
+  failKokoro = true;
+  engine.speakResponse("Fallback test, Sir.");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(postedUrls[1], "/api/tts/kokoro");
+  assert.equal(postedUrls[2], "/api/tts/local");
+  assert.match(engine.getSnapshot().ttsAvailabilityReason || "", /Fallback to Piper/i);
+
+  // 3. Interruption aborts in-flight Kokoro request
+  failKokoro = false;
+  engine.speakResponse("ABORT_KOKORO check.");
+  await new Promise((r) => setTimeout(r, 15));
+  engine.stopSpeaking();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(kokoroAborted, true);
+  assert.equal(engine.getSnapshot().state, "IDLE");
+
   engine.dispose();
 });

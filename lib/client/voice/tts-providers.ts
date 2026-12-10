@@ -1,5 +1,16 @@
-export type TtsProviderId = "elevenlabs" | "piper_local" | "browser_fallback";
+export type TtsProviderId =
+  | "kokoro_local"
+  | "piper_local"
+  | "elevenlabs"
+  | "browser_fallback";
 export type TtsProviderPreference = "auto" | TtsProviderId;
+
+export interface KokoroVoiceChoice {
+  id: string;
+  label: string;
+  accent: string;
+  description: string;
+}
 
 export interface PiperCandidateOption {
   id: string;
@@ -17,6 +28,7 @@ export interface TtsProviderStatus {
   voiceLabel: string;
   reason?: string;
   candidates?: PiperCandidateOption[];
+  kokoroVoices?: KokoroVoiceChoice[];
 }
 
 export const ULTRON_AUDITION_SCRIPTS = {
@@ -95,14 +107,34 @@ export async function probeTtsProviders(
   fetchFn: typeof fetch = fetch,
   browserSynthesisSupported = false
 ): Promise<TtsProviderStatus[]> {
-  const [elevenRes, piperRes] = await Promise.all([
-    fetchFn("/api/tts", { method: "GET", cache: "no-store" })
+  const [kokoroRes, piperRes, elevenRes] = await Promise.all([
+    fetchFn("/api/tts/kokoro", { method: "GET", cache: "no-store" })
       .then(async (r) => (r.ok ? r.json() : null))
       .catch(() => null),
     fetchFn("/api/tts/local", { method: "GET", cache: "no-store" })
       .then(async (r) => (r.ok ? r.json() : null))
       .catch(() => null),
+    fetchFn("/api/tts", { method: "GET", cache: "no-store" })
+      .then(async (r) => (r.ok ? r.json() : null))
+      .catch(() => null),
   ]);
+
+  const kokoroStatus: TtsProviderStatus = {
+    provider: "kokoro_local",
+    available: Boolean(kokoroRes?.available),
+    label: "Kokoro ONNX (Local Neural)",
+    voiceLabel:
+      typeof kokoroRes?.voiceLabel === "string"
+        ? kokoroRes.voiceLabel
+        : "ULTRON Cinematic Male (am_michael)",
+    reason:
+      typeof kokoroRes?.reason === "string"
+        ? kokoroRes.reason
+        : kokoroRes?.available
+          ? undefined
+          : "Local Kokoro ONNX is not available on this host.",
+    kokoroVoices: Array.isArray(kokoroRes?.voices) ? kokoroRes.voices : [],
+  };
 
   const elevenStatus: TtsProviderStatus = {
     provider: "elevenlabs",
@@ -145,7 +177,7 @@ export async function probeTtsProviders(
       : "Browser speechSynthesis is unavailable.",
   };
 
-  return [elevenStatus, piperStatus, browserStatus];
+  return [kokoroStatus, piperStatus, elevenStatus, browserStatus];
 }
 
 export function selectActiveTtsProvider(
@@ -160,8 +192,9 @@ export function selectActiveTtsProvider(
   }
 
   const priority: TtsProviderId[] = [
-    "elevenlabs",
+    "kokoro_local",
     "piper_local",
+    "elevenlabs",
     "browser_fallback",
   ];
   for (const id of priority) {
@@ -185,23 +218,38 @@ export class TtsSynthesisError extends Error {
 }
 
 export async function synthesizeRemoteAudioBlob(
-  provider: "elevenlabs" | "piper_local",
+  provider: "kokoro_local" | "piper_local" | "elevenlabs",
   text: string,
   rate: number,
   signal: AbortSignal,
   fetchFn: typeof fetch = fetch,
-  options?: { candidateId?: string | null; mastering?: boolean }
+  options?: {
+    kokoroVoice?: string | null;
+    candidateId?: string | null;
+    mastering?: boolean;
+  }
 ): Promise<Blob> {
-  const endpoint = provider === "elevenlabs" ? "/api/tts" : "/api/tts/local";
+  const endpoint =
+    provider === "kokoro_local"
+      ? "/api/tts/kokoro"
+      : provider === "elevenlabs"
+        ? "/api/tts"
+        : "/api/tts/local";
   const payload =
-    provider === "piper_local"
+    provider === "kokoro_local"
       ? {
           text,
           rate,
-          candidateId: options?.candidateId || undefined,
-          mastering: options?.mastering ?? true,
+          voice: options?.kokoroVoice || "am_michael",
         }
-      : { text, rate };
+      : provider === "piper_local"
+        ? {
+            text,
+            rate,
+            candidateId: options?.candidateId || undefined,
+            mastering: options?.mastering ?? true,
+          }
+        : { text, rate };
   const res = await fetchFn(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
