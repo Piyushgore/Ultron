@@ -12,6 +12,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const includeWrite = url.searchParams.get("write") === "1";
   const includeGmail = url.searchParams.get("gmail") === "1";
+  const includeYouTubeAnalytics = url.searchParams.get("analytics") === "1";
   const nextPath = url.searchParams.get("next") || "/";
   const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//")
     ? nextPath
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
     state: nonce,
     includeCalendarWrite: includeWrite,
     includeGmail,
+    includeYouTubeAnalytics,
   });
 
   if (!authUrl) {

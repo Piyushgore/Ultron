@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   Calendar,
   Check,
@@ -363,21 +364,29 @@ export default function GoogleHubPage() {
                     YOUTUBE CHANNEL
                   </h2>
                 </div>
-                {youtube?.channel && (
-                  <button
-                    type="button"
-                    disabled={generatingAi}
-                    onClick={handleGenerateYouTubeAi}
-                    className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-50 cursor-pointer"
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/studio"
+                    className="rounded-xl border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-3 py-1.5 text-xs font-mono text-[#00e5ff] hover:bg-[#00e5ff]/20"
                   >
-                    {generatingAi ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                    <span>Ideas &amp; Draft Replies</span>
-                  </button>
-                )}
+                    YouTube Studio
+                  </Link>
+                  {youtube?.channel && (
+                    <button
+                      type="button"
+                      disabled={generatingAi}
+                      onClick={handleGenerateYouTubeAi}
+                      className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-50 cursor-pointer"
+                    >
+                      {generatingAi ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>Ideas &amp; Draft Replies</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {youtube?.channel ? (

@@ -13,6 +13,9 @@ const VAULT_GOOGLE_KEY = "google_session";
 export const GOOGLE_CALENDAR_WRITE_SCOPE =
   "https://www.googleapis.com/auth/calendar.events";
 
+export const YOUTUBE_ANALYTICS_SCOPE =
+  "https://www.googleapis.com/auth/yt-analytics.readonly";
+
 export const GOOGLE_GMAIL_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
@@ -46,6 +49,7 @@ export function buildGoogleAuthUrl(params: {
   state: string;
   includeCalendarWrite?: boolean;
   includeGmail?: boolean;
+  includeYouTubeAnalytics?: boolean;
 }): string | null {
   const { clientId } = getGoogleOAuthConfig();
   if (!clientId) {
@@ -57,6 +61,9 @@ export function buildGoogleAuthUrl(params: {
   }
   if (params.includeGmail) {
     for (const s of GOOGLE_GMAIL_SCOPES) scopes.add(s);
+  }
+  if (params.includeYouTubeAnalytics) {
+    scopes.add(YOUTUBE_ANALYTICS_SCOPE);
   }
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.searchParams.set("client_id", clientId);
