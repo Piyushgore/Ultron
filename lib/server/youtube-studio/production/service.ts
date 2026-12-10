@@ -1,0 +1,408 @@
+import crypto from "node:crypto";
+import { readPersistedStrategy } from "../strategy/store";
+import type { ContentIdea } from "../strategy/types";
+import {
+  generateProceduralSceneAssets,
+  type AssetManagerDeps,
+} from "./asset-manager";
+import { generateSceneNarrations, type NarrationDeps } from "./narration";
+import {
+  inspectRenderedVideoQuality,
+  type QualityControlDeps,
+} from "./quality-control";
+import { renderProductionDraft, type RendererDeps } from "./renderer";
+import { validateProductionScript } from "./scene-planner";
+import {
+  generateOriginalProductionScript,
+  type ScriptGeneratorDeps,
+} from "./script-generator";
+import {
+  assertSufficientDiskSpace,
+  cleanupJobArtifacts,
+  ensureJobDir,
+  getStudioArtifactsRoot,
+} from "./storage";
+import {
+  getProductionJob,
+  listProductionJobs,
+  saveProductionJob,
+  type ProductionStoreDeps,
+} from "./store";
+import { writeJobSubtitles } from "./subtitles";
+import {
+  resolvePresetDimensions,
+  type ProductionJob,
+  type ProductionScript,
+  type RenderPresetId,
+} from "./types";
+
+const ACTIVE_STATUSES = new Set<ProductionJob["status"]>([
+  "QUEUED",
+  "RESEARCHING",
+  "SCRIPTING",
+  "STORYBOARDING",
+  "ASSET_GENERATION",
+  "NARRATION",
+  "RENDERING",
+  "QUALITY_CHECK",
+]);
+
+const activeAbortControllers = new Map<string, AbortController>();
+
+export interface ProductionServiceDeps {
+  storeDeps?: ProductionStoreDeps;
+  getIdeaById?: (ideaId: string) => Promise<ContentIdea | null>;
+  scriptDeps?: ScriptGeneratorDeps;
+  assetDeps?: AssetManagerDeps;
+  narrationDeps?: NarrationDeps;
+  rendererDeps?: RendererDeps;
+  qcDeps?: QualityControlDeps;
+  env?: Record<string, string | undefined>;
+  now?: () => Date;
+  skipDiskCheck?: boolean;
+}
+
+async function defaultGetIdeaById(ideaId: string): Promise<ContentIdea | null> {
+  const persisted = await readPersistedStrategy();
+  return persisted.ideas.find((i) => i.id === ideaId) ?? null;
+}
+
+export async function runProductionPipeline(
+  jobId: string,
+  deps: ProductionServiceDeps = {}
+): Promise<ProductionJob> {
+  const env = deps.env ?? process.env;
+  const nowFn = deps.now ?? (() => new Date());
+  const storeDeps = deps.storeDeps ?? {};
+  const controller = new AbortController();
+  activeAbortControllers.set(jobId, controller);
+
+  const persistStage = async (
+    patch: Partial<ProductionJob>
+  ): Promise<ProductionJob> => {
+    const current = await getProductionJob(jobId, storeDeps);
+    if (!current) {
+      throw new Error("Production job disappeared during execution.");
+    }
+    const next: ProductionJob = {
+      ...current,
+      ...patch,
+      updatedAt: nowFn().toISOString(),
+    };
+    await saveProductionJob(next, storeDeps);
+    return next;
+  };
+
+  try {
+    let job = await getProductionJob(jobId, storeDeps);
+    if (!job) throw new Error("Production job not found.");
+
+    const getIdea = deps.getIdeaById ?? defaultGetIdeaById;
+    const idea = await getIdea(job.ideaId);
+    if (!idea || idea.status !== "approved") {
+      throw new Error(
+        "Production is restricted to approved content ideas only."
+      );
+    }
+
+    if (!deps.skipDiskCheck) {
+      await assertSufficientDiskSpace(getStudioArtifactsRoot(env));
+    }
+    await ensureJobDir(jobId, env);
+
+    const presetSpec = resolvePresetDimensions(job.preset, job.aspectRatio);
+
+    // 1. RESEARCHING & SCRIPTING
+    if (!job.script || !job.script.editedByUser) {
+      job = await persistStage({
+        status: "RESEARCHING",
+        progressPct: 12,
+        currentStageLabel: "Grounding topic & brief requirements",
+        error: undefined,
+      });
+      const { script, researchSummary } =
+        await generateOriginalProductionScript(idea, deps.scriptDeps);
+      job = await persistStage({
+        status: "SCRIPTING",
+        progressPct: 25,
+        currentStageLabel: "Generating original script",
+        researchSummary,
+        script,
+      });
+    }
+
+    // 2. STORYBOARDING
+    job = await persistStage({
+      status: "STORYBOARDING",
+      progressPct: 35,
+      currentStageLabel: "Validating scene storyboard & camera cues",
+    });
+    const validatedScript = validateProductionScript(job.script!);
+
+    // 3. ASSET_GENERATION (sequential procedural scenes)
+    job = await persistStage({
+      status: "ASSET_GENERATION",
+      progressPct: 50,
+      currentStageLabel: "Rendering procedural 3D/HUD scene assets sequentially",
+    });
+    const scenesWithVisuals = await generateProceduralSceneAssets({
+      jobId,
+      scenes: validatedScript.scenes,
+      preset: presetSpec,
+      signal: controller.signal,
+      deps: { ...deps.assetDeps, env },
+    });
+
+    // 4. NARRATION (Kokoro am_michael -> Piper fallback, sequential per scene)
+    job = await persistStage({
+      status: "NARRATION",
+      progressPct: 68,
+      currentStageLabel: "Synthesizing scene-aligned narration",
+      script: { ...validatedScript, scenes: scenesWithVisuals },
+    });
+    const { scenes: scenesWithAudio, providerUsed } =
+      await generateSceneNarrations({
+        jobId,
+        scenes: scenesWithVisuals,
+        signal: controller.signal,
+        deps: { ...deps.narrationDeps, env },
+      });
+
+    // 5. SUBTITLES & RENDERING
+    const { subtitleRef } = await writeJobSubtitles({
+      jobId,
+      scenes: scenesWithAudio,
+      env,
+    });
+    const totalEstimatedSeconds = scenesWithAudio.reduce(
+      (s, sc) => s + sc.durationSeconds,
+      0
+    );
+    const completedScript: ProductionScript = {
+      ...validatedScript,
+      scenes: scenesWithAudio,
+      totalEstimatedSeconds,
+    };
+
+    job = await persistStage({
+      status: "RENDERING",
+      progressPct: 82,
+      currentStageLabel: `Encoding ${presetSpec.label} via FFmpeg`,
+      script: completedScript,
+      subtitleRef,
+      narrationProviderUsed: providerUsed,
+    });
+
+    const { videoRef } = await renderProductionDraft({
+      jobId,
+      scenes: scenesWithAudio,
+      preset: presetSpec,
+      subtitleRef,
+      signal: controller.signal,
+      deps: { ...deps.rendererDeps, env },
+    });
+
+    // 6. QUALITY_CHECK
+    job = await persistStage({
+      status: "QUALITY_CHECK",
+      progressPct: 94,
+      currentStageLabel: "Inspecting rendered MP4 via FFprobe & FFmpeg",
+      videoRef,
+    });
+
+    const qualityReport = await inspectRenderedVideoQuality({
+      jobId,
+      videoRef,
+      subtitleRef,
+      scenes: scenesWithAudio,
+      preset: presetSpec,
+      deps: { ...deps.qcDeps, env },
+    });
+
+    if (!qualityReport.overallPassed) {
+      const failedDetail = qualityReport.checks
+        .filter((c) => c.status === "fail")
+        .map((c) => c.detail)
+        .join("; ");
+      return await persistStage({
+        status: "FAILED",
+        progressPct: 94,
+        currentStageLabel: "Quality control failed",
+        qualityReport,
+        error: failedDetail || "Rendered draft failed quality control checks.",
+      });
+    }
+
+    return await persistStage({
+      status: "READY_FOR_REVIEW",
+      progressPct: 100,
+      currentStageLabel: "Draft verified and ready for review",
+      qualityReport,
+      completedAt: nowFn().toISOString(),
+      error: undefined,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return await persistStage({
+        status: "CANCELLED",
+        currentStageLabel: "Production cancelled",
+        error: "Cancelled by operator.",
+      });
+    }
+    const msg = err instanceof Error ? err.message : "Video production failed.";
+    return await persistStage({
+      status: "FAILED",
+      currentStageLabel: "Production failed",
+      error: msg,
+    });
+  } finally {
+    activeAbortControllers.delete(jobId);
+  }
+}
+
+export async function startProductionForIdea(
+  params: {
+    ideaId: string;
+    preset?: RenderPresetId;
+    runSynchronously?: boolean;
+  },
+  deps: ProductionServiceDeps = {}
+): Promise<ProductionJob> {
+  const storeDeps = deps.storeDeps ?? {};
+  const nowFn = deps.now ?? (() => new Date());
+  const getIdea = deps.getIdeaById ?? defaultGetIdeaById;
+  const idea = await getIdea(params.ideaId);
+
+  if (!idea) {
+    throw new Error("Content idea not found.");
+  }
+  if (idea.status !== "approved") {
+    throw new Error(
+      "Only approved content ideas can enter video production."
+    );
+  }
+
+  const existingJobs = await listProductionJobs(storeDeps);
+  const duplicateActive = existingJobs.find(
+    (j) => j.ideaId === idea.id && ACTIVE_STATUSES.has(j.status)
+  );
+  if (duplicateActive) {
+    throw new Error(
+      `Production job ${duplicateActive.id} is already active for this idea.`
+    );
+  }
+
+  const defaultPreset: RenderPresetId =
+    params.preset ?? "preview_480p";
+  const nowIso = nowFn().toISOString();
+  const job: ProductionJob = {
+    id: `prod-${crypto.randomUUID().slice(0, 8)}`,
+    ideaId: idea.id,
+    ideaTitle: idea.title,
+    format: idea.format,
+    aspectRatio: idea.productionBrief.targetAspectRatio,
+    preset: defaultPreset,
+    status: "QUEUED",
+    progressPct: 5,
+    currentStageLabel: "Queued for local production",
+    retryCount: 0,
+    maxRetries: 2,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  await saveProductionJob(job, storeDeps);
+
+  if (params.runSynchronously) {
+    return runProductionPipeline(job.id, deps);
+  }
+
+  void runProductionPipeline(job.id, deps);
+  return job;
+}
+
+export async function cancelProductionJob(
+  jobId: string,
+  deps: ProductionServiceDeps = {}
+): Promise<ProductionJob> {
+  const storeDeps = deps.storeDeps ?? {};
+  const controller = activeAbortControllers.get(jobId);
+  if (controller) {
+    controller.abort();
+  }
+  const job = await getProductionJob(jobId, storeDeps);
+  if (!job) throw new Error("Production job not found.");
+
+  const next: ProductionJob = {
+    ...job,
+    status: "CANCELLED",
+    currentStageLabel: "Cancelled by operator",
+    updatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+  };
+  await saveProductionJob(next, storeDeps);
+  await cleanupJobArtifacts(jobId, deps.env);
+  return next;
+}
+
+export async function retryProductionJob(
+  jobId: string,
+  params?: { runSynchronously?: boolean },
+  deps: ProductionServiceDeps = {}
+): Promise<ProductionJob> {
+  const storeDeps = deps.storeDeps ?? {};
+  const job = await getProductionJob(jobId, storeDeps);
+  if (!job) throw new Error("Production job not found.");
+  if (ACTIVE_STATUSES.has(job.status)) {
+    throw new Error("Cannot retry an active production job.");
+  }
+  if (job.retryCount >= job.maxRetries) {
+    throw new Error(
+      `Retry limit reached (${job.retryCount}/${job.maxRetries}).`
+    );
+  }
+
+  const next: ProductionJob = {
+    ...job,
+    status: "QUEUED",
+    progressPct: 5,
+    currentStageLabel: "Retrying production job",
+    retryCount: job.retryCount + 1,
+    error: undefined,
+    updatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+  };
+  await saveProductionJob(next, storeDeps);
+
+  if (params?.runSynchronously) {
+    return runProductionPipeline(job.id, deps);
+  }
+  void runProductionPipeline(job.id, deps);
+  return next;
+}
+
+export async function updateProductionJobScript(
+  params: {
+    jobId: string;
+    script: ProductionScript;
+  },
+  deps: ProductionServiceDeps = {}
+): Promise<ProductionJob> {
+  const storeDeps = deps.storeDeps ?? {};
+  const job = await getProductionJob(params.jobId, storeDeps);
+  if (!job) throw new Error("Production job not found.");
+  if (ACTIVE_STATUSES.has(job.status)) {
+    throw new Error("Cannot edit script while production is running.");
+  }
+
+  const validated = validateProductionScript({
+    ...params.script,
+    editedByUser: true,
+  });
+
+  const next: ProductionJob = {
+    ...job,
+    script: validated,
+    updatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+  };
+  await saveProductionJob(next, storeDeps);
+  return next;
+}

@@ -13,6 +13,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
+import { YouTubeProductionPanel } from "@/components/YouTubeProductionPanel";
 import { YouTubeStrategistPanel } from "@/components/YouTubeStrategistPanel";
 import type {
   YouTubeGroupSummary,
@@ -249,7 +250,7 @@ export default function YouTubeStudioPage() {
                 <span>ULTRON AUTONOMOUS YOUTUBE STUDIO</span>
               </h1>
               <p className="text-xs font-mono text-zinc-400">
-                Channel Intelligence (Phase 1) &amp; Autonomous Content Strategist (Phase 2)
+                Channel Intelligence (Phase 1), Content Strategist (Phase 2) &amp; Video Production (Phase 3)
               </p>
             </div>
           </div>
@@ -282,6 +283,7 @@ export default function YouTubeStudioPage() {
         )}
 
         <YouTubeStrategistPanel />
+        <YouTubeProductionPanel />
 
         {report && (
           <>

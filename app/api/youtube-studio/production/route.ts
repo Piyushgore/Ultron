@@ -1,0 +1,96 @@
+import { NextResponse } from "next/server";
+import {
+  cancelProductionJob,
+  retryProductionJob,
+  startProductionForIdea,
+  updateProductionJobScript,
+} from "@/lib/server/youtube-studio/production/service";
+import { listProductionJobs } from "@/lib/server/youtube-studio/production/store";
+import type {
+  ProductionScript,
+  RenderPresetId,
+} from "@/lib/server/youtube-studio/production/types";
+
+export async function GET() {
+  try {
+    const jobs = await listProductionJobs();
+    return NextResponse.json({ jobs }, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
+    });
+  } catch (error) {
+    const msg =
+      error instanceof Error ? error.message : "Failed to load production jobs.";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json().catch(() => ({}));
+    const action = String(body?.action || "");
+
+    if (action === "start") {
+      const ideaId = String(body?.ideaId || "").trim();
+      if (!ideaId) {
+        return NextResponse.json(
+          { error: "ideaId is required." },
+          { status: 400 }
+        );
+      }
+      const preset = body?.preset as RenderPresetId | undefined;
+      const job = await startProductionForIdea({ ideaId, preset });
+      const jobs = await listProductionJobs();
+      return NextResponse.json({ job, jobs }, { status: 200 });
+    }
+
+    if (action === "cancel") {
+      const jobId = String(body?.jobId || "").trim();
+      if (!jobId) {
+        return NextResponse.json(
+          { error: "jobId is required." },
+          { status: 400 }
+        );
+      }
+      const job = await cancelProductionJob(jobId);
+      const jobs = await listProductionJobs();
+      return NextResponse.json({ job, jobs }, { status: 200 });
+    }
+
+    if (action === "retry") {
+      const jobId = String(body?.jobId || "").trim();
+      if (!jobId) {
+        return NextResponse.json(
+          { error: "jobId is required." },
+          { status: 400 }
+        );
+      }
+      const job = await retryProductionJob(jobId);
+      const jobs = await listProductionJobs();
+      return NextResponse.json({ job, jobs }, { status: 200 });
+    }
+
+    if (action === "update_script") {
+      const jobId = String(body?.jobId || "").trim();
+      const script = body?.script as ProductionScript | undefined;
+      if (!jobId || !script) {
+        return NextResponse.json(
+          { error: "jobId and script are required." },
+          { status: 400 }
+        );
+      }
+      const job = await updateProductionJobScript({ jobId, script });
+      const jobs = await listProductionJobs();
+      return NextResponse.json({ job, jobs }, { status: 200 });
+    }
+
+    return NextResponse.json(
+      { error: "Unsupported production action." },
+      { status: 400 }
+    );
+  } catch (error) {
+    const msg =
+      error instanceof Error ? error.message : "Production request failed.";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
