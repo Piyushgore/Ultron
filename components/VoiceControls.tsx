@@ -26,6 +26,7 @@ export function VoiceStatusBar(props: {
     scriptType?: "primary" | "warning" | "introduction",
     candidateId?: string | null
   ) => void;
+  onRefreshProviders?: () => void;
 }) {
   const {
     snapshot,
@@ -35,6 +36,7 @@ export function VoiceStatusBar(props: {
     onStopSpeaking,
     onUpdateSettings,
     onAuditionVoice,
+    onRefreshProviders,
   } = props;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [auditionScript, setAuditionScript] = useState<
@@ -115,7 +117,13 @@ export function VoiceStatusBar(props: {
 
         <button
           type="button"
-          onClick={() => setSettingsOpen((v) => !v)}
+          onClick={() => {
+            const next = !settingsOpen;
+            setSettingsOpen(next);
+            if (next) {
+              onRefreshProviders?.();
+            }
+          }}
           aria-expanded={settingsOpen}
           aria-label="Voice Settings"
           className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs font-mono text-zinc-300 hover:text-white cursor-pointer"

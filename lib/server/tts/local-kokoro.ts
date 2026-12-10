@@ -347,12 +347,89 @@ function runSequentially<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
+async function resolveAccessibleKokoroPaths(
+  env: Record<string, string | undefined>,
+  access: (targetPath: string, mode?: number) => Promise<void>
+): Promise<{
+  paths: LocalKokoroResolvedPaths;
+  pythonOk: boolean;
+  filesOk: boolean;
+}> {
+  const base = resolveLocalKokoroPaths(env);
+  const home = os.homedir();
+
+  const pythonCandidates = env.ULTRON_KOKORO_PYTHON?.trim()
+    ? [base.pythonPath]
+    : [
+        base.pythonPath,
+        path.join(home, ".ultron-agent", "venvs", "kokoro", "bin", "python3"),
+      ];
+
+  let resolvedPython = base.pythonPath;
+  let pythonOk = false;
+  for (const candidate of pythonCandidates) {
+    try {
+      await access(candidate, fsConstants.X_OK);
+      resolvedPython = candidate;
+      pythonOk = true;
+      break;
+    } catch {
+      // try next candidate
+    }
+  }
+
+  const workerCandidates = [
+    base.workerScriptPath,
+    path.join(
+      home,
+      "Desktop",
+      "ultron-app",
+      "lib",
+      "server",
+      "tts",
+      "kokoro_worker.py"
+    ),
+  ];
+  let resolvedWorker = base.workerScriptPath;
+  let workerOk = false;
+  for (const candidate of workerCandidates) {
+    try {
+      await access(candidate, fsConstants.R_OK);
+      resolvedWorker = candidate;
+      workerOk = true;
+      break;
+    } catch {
+      // try next candidate
+    }
+  }
+
+  let filesOk = workerOk;
+  if (filesOk) {
+    try {
+      await access(base.modelPath, fsConstants.R_OK);
+      await access(base.voicesPath, fsConstants.R_OK);
+    } catch {
+      filesOk = false;
+    }
+  }
+
+  return {
+    paths: {
+      ...base,
+      pythonPath: resolvedPython,
+      workerScriptPath: resolvedWorker,
+    },
+    pythonOk,
+    filesOk,
+  };
+}
+
 export async function getLocalKokoroStatus(
   env: Record<string, string | undefined> = process.env,
   deps: LocalKokoroDeps = {}
 ): Promise<LocalKokoroStatus> {
   const access = deps.access ?? ((p, mode) => fs.access(p, mode));
-  const paths = resolveLocalKokoroPaths(env);
+  const { pythonOk, filesOk } = await resolveAccessibleKokoroPaths(env, access);
   const defaultVoice = resolveKokoroVoice(DEFAULT_KOKORO_VOICE);
 
   const baseStatus = {
@@ -367,9 +444,7 @@ export async function getLocalKokoroStatus(
     voices: APPROVED_KOKORO_VOICES,
   };
 
-  try {
-    await access(paths.pythonPath, fsConstants.X_OK);
-  } catch {
+  if (!pythonOk) {
     return {
       ...baseStatus,
       available: false,
@@ -380,11 +455,7 @@ export async function getLocalKokoroStatus(
     };
   }
 
-  try {
-    await access(paths.modelPath, fsConstants.R_OK);
-    await access(paths.voicesPath, fsConstants.R_OK);
-    await access(paths.workerScriptPath, fsConstants.R_OK);
-  } catch {
+  if (!filesOk) {
     return {
       ...baseStatus,
       available: false,
@@ -415,12 +486,13 @@ export async function synthesizeLocalKokoroWav(
 
   const env = options?.env ?? process.env;
   const deps = options?.deps ?? {};
-  const status = await getLocalKokoroStatus(env, deps);
-  if (!status.available) {
+  const access = deps.access ?? ((p, mode) => fs.access(p, mode));
+  const { paths, pythonOk, filesOk } = await resolveAccessibleKokoroPaths(env, access);
+  if (!pythonOk || !filesOk) {
+    const status = await getLocalKokoroStatus(env, deps);
     throw new Error(status.reason || "Local Kokoro TTS is unavailable.");
   }
 
-  const paths = resolveLocalKokoroPaths(env);
   const voiceSpec = resolveKokoroVoice(options?.voice);
   const speed = clampKokoroSpeed(options?.rate);
   const runKokoro = deps.runKokoro ?? ((args) => sharedWorker.synthesize(args));

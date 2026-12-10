@@ -913,6 +913,9 @@ export default function HomePage() {
             onEndConversation={voice.endConversation}
             onStopSpeaking={voice.stopSpeaking}
             onAuditionVoice={voice.auditionVoice}
+            onRefreshProviders={() => {
+              void voice.refreshTtsProviders();
+            }}
             onUpdateSettings={(patch) => {
               if (patch.speechEnabled !== undefined) {
                 setMuted(!patch.speechEnabled);
