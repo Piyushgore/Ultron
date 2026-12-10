@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkElevenLabsEntitlement } from "@/lib/server/tts/elevenlabs";
 import {
   UltronVoiceEngine,
   isLikelyFemaleVoice,
@@ -757,4 +758,34 @@ test("Kokoro Provider Priority & Fallback: selects Kokoro first, falls back to P
   assert.equal(engine.getSnapshot().state, "IDLE");
 
   engine.dispose();
+});
+
+test("ElevenLabs entitlement: accepts TTS-scoped keys missing user_read while rejecting invalid keys", async () => {
+  const scopedResult = await checkElevenLabsEntitlement(
+    async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            status: "missing_permissions",
+            message: "missing the permission user_read",
+          },
+        }),
+        { status: 401 }
+      ),
+    { apiKey: "mock-scoped-key", voiceId: "onwK4e9ZLuTAKqWW03F9" }
+  );
+  assert.equal(scopedResult.available, true);
+  assert.match(scopedResult.voiceLabel || "", /TTS-Scoped/i);
+
+  const invalidResult = await checkElevenLabsEntitlement(
+    async () =>
+      new Response(
+        JSON.stringify({
+          detail: { status: "invalid_api_key", message: "Invalid API key" },
+        }),
+        { status: 401 }
+      ),
+    { apiKey: "mock-invalid-key" }
+  );
+  assert.equal(invalidResult.available, false);
 });

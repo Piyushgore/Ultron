@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getElevenLabsConfig } from "@/lib/env";
+import { checkElevenLabsEntitlement } from "@/lib/server/tts/elevenlabs";
 
 const PREMADE_FALLBACK_VOICES = [
   "nPczCjzI2devNBz1zQrb",
@@ -40,86 +41,11 @@ async function requestElevenLabsStream(
 
 export async function GET() {
   try {
-    const { apiKey, voiceId } = getElevenLabsConfig();
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          available: false,
-          provider: "elevenlabs",
-          reason: "ELEVENLABS_API_KEY is not configured.",
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    const subRes = await fetch("https://api.elevenlabs.io/v1/user/subscription", {
-      headers: { "xi-api-key": apiKey },
-      cache: "no-store",
+    const result = await checkElevenLabsEntitlement();
+    return NextResponse.json(result, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
     });
-
-    if (!subRes.ok) {
-      return NextResponse.json(
-        {
-          available: false,
-          provider: "elevenlabs",
-          reason:
-            subRes.status === 401 || subRes.status === 403
-              ? "ElevenLabs credentials lack API permissions or are invalid."
-              : `ElevenLabs subscription check returned HTTP ${subRes.status}.`,
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    const subData = (await subRes.json().catch(() => ({}))) as {
-      tier?: string;
-      character_count?: number;
-      character_limit?: number;
-    };
-    const count = Number(subData.character_count ?? 0);
-    const limit = Number(subData.character_limit ?? 0);
-    if (limit > 0 && count >= limit) {
-      return NextResponse.json(
-        {
-          available: false,
-          provider: "elevenlabs",
-          reason: "ElevenLabs free monthly character quota is exhausted.",
-        },
-        { status: 200, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-
-    if (voiceId) {
-      const voiceRes = await fetch(
-        `https://api.elevenlabs.io/v1/voices/${encodeURIComponent(voiceId)}`,
-        {
-          headers: { "xi-api-key": apiKey },
-          cache: "no-store",
-        }
-      );
-      if (!voiceRes.ok) {
-        return NextResponse.json(
-          {
-            available: false,
-            provider: "elevenlabs",
-            reason:
-              "Configured ElevenLabs voice is unavailable on the current free entitlement.",
-          },
-          { status: 200, headers: { "Cache-Control": "no-store" } }
-        );
-      }
-    }
-
-    return NextResponse.json(
-      {
-        available: true,
-        provider: "elevenlabs",
-        voiceLabel: "ElevenLabs (Verified Free Quota)",
-        tier: subData.tier || "free",
-        remainingCharacters: limit > 0 ? Math.max(0, limit - count) : undefined,
-      },
-      { status: 200, headers: { "Cache-Control": "no-store" } }
-    );
   } catch {
     return NextResponse.json(
       {
