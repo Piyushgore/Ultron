@@ -190,8 +190,15 @@ export async function claimCloudProductionJob(params: {
   if (!job) {
     throw new Error("Production job not found.");
   }
-  if (job.status === "CANCELLED") {
-    throw new Error("Production job was cancelled.");
+  if (job.workerMode === "local") {
+    throw new Error("Local production jobs cannot be claimed by cloud workers.");
+  }
+  if (
+    job.status === "CANCELLED" ||
+    job.status === "READY_FOR_REVIEW" ||
+    job.status === "FAILED"
+  ) {
+    throw new Error(`Production job cannot be claimed in status ${job.status}.`);
   }
 
   const claimRunId = Number(params.claims.run_id);
@@ -421,8 +428,12 @@ export async function issueWorkerDriveAccessToken(params: {
   const job = await getProductionJob(params.jobId, params.storeDeps);
   if (!job) throw new Error("Production job not found.");
   assertRunOwnership(job, params.claims);
-  if (job.status === "CANCELLED" || job.status === "FAILED") {
-    throw new Error("Cannot issue Drive token for an inactive job.");
+  if (
+    job.status === "CANCELLED" ||
+    job.status === "FAILED" ||
+    job.status === "READY_FOR_REVIEW"
+  ) {
+    throw new Error("Cannot issue Drive token for an inactive or completed job.");
   }
 
   const { session, accessToken } = await (

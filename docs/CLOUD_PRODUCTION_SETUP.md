@@ -1,71 +1,81 @@
 # ULTRON Autonomous YouTube Studio — Cloud Production Setup Guide
 
-This guide separates what is **already implemented in code** from the **manual setup steps** required to enable ₹0/month cloud video rendering on GitHub Actions + Google Drive.
+This guide separates what is **already implemented in code** from the **manual setup steps** required to run ULTRON's ₹0/month GitHub Actions + Google Drive cloud rendering pipeline.
 
 ---
 
-## Completed in Code
-- **GitHub OIDC Authentication** (`lib/server/youtube-studio/cloud/github-oidc.ts`) and 7 OIDC-verified worker endpoints (`/api/youtube-studio/worker/*`).
-- **Cloud Worker Provider Abstraction** (`lib/server/youtube-studio/cloud/worker-provider.ts`) dispatching only the opaque `job_id` via `workflow_dispatch`.
-- **Google Drive (`drive.file`) Integration & Token Broker** (`lib/server/youtube-studio/cloud/drive.ts`, `/api/youtube-studio/drive`, `/api/youtube-studio/worker/drive-token`) — short-lived access tokens only, never refresh tokens.
-- **Durable Job Persistence & Stale Heartbeat Reconciler** (`lib/server/youtube-studio/cloud/worker-jobs.ts`).
-- **Studio UI Upgrades** (`components/YouTubeProductionPanel.tsx`) with Drive Picker / Folder verification, cloud worker status, and job metadata.
-- **Public Worker Repository** prepared locally at `~/Desktop/ultron-cloud-worker`.
+## Architecture & Security Summary
+
+- **Private Application (`Piyushgore/Ultron` on Vercel):** Owns UI, authentication, encrypted Vault storage, Google OAuth refresh tokens, YouTube Data/Analytics access, script generation, and job state.
+- **Public Worker (`Piyushgore/ultron-cloud-worker` on GitHub Actions):** Contains zero secrets. Receives only an opaque `job_id` via `workflow_dispatch`, authenticates to ULTRON using a short-lived GitHub Actions OIDC JWT (`id-token: write`), requests a short-lived `drive.file` access token only for the active job, renders with Kokoro (`am_michael`) / Piper + FFmpeg, and uploads finished artifacts to your `ULTRON Studio` Google Drive folder.
 
 ---
 
-## Manual Setup Required
+## A. GitHub Repository Variables (`Piyushgore/ultron-cloud-worker`)
 
-### 1. GitHub (Public Worker Repository)
-1. Create a new **PUBLIC** GitHub repository named `ultron-cloud-worker`.
-2. **Keep the main `Ultron` application repository PRIVATE.** Never make the main repository public.
-3. Push the prepared local worker repository manually when ready:
-   ```bash
-   cd ~/Desktop/ultron-cloud-worker
-   git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/ultron-cloud-worker.git
-   git push -u origin main
-   ```
-4. Confirm `.github/workflows/production.yml` is present on `main` in `ultron-cloud-worker`.
-5. Create a **Fine-Grained Personal Access Token** in GitHub (`Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens`):
-   - **Repository access:** Only select repositories -> `ultron-cloud-worker`
-   - **Permissions:** `Actions` -> **Read and write** (no other write permissions needed)
-6. Add that token as `ULTRON_WORKER_GITHUB_TOKEN` in Vercel (see Section 3 below). Never paste it into chat or commit it to Git.
+Configure these under **GitHub -> `Piyushgore/ultron-cloud-worker` -> Settings -> Secrets and variables -> Actions -> Variables**:
+
+| Exact Name | Type | Platform | Required | Purpose | Where Its Value Comes From |
+|---|---|---|---|---|---|
+| `ULTRON_APP_URL` | Non-secret **Variable** | GitHub Actions (`ultron-cloud-worker`) | **Required** | Base URL of your deployed ULTRON Vercel app for OIDC worker callbacks | Your Vercel Production URL (e.g. `https://<your-app>.vercel.app`, no trailing slash) |
+| `ULTRON_WORKER_OIDC_AUDIENCE` | Non-secret **Variable** | GitHub Actions (`ultron-cloud-worker`) | Optional (defaults to `ultron-cloud-worker`) | Audience (`aud`) requested in the GitHub OIDC JWT | Must match `ULTRON_WORKER_OIDC_AUDIENCE` in Vercel (`ultron-cloud-worker`) |
 
 ---
 
-### 2. Google Cloud (Drive & Picker Incremental OAuth)
-1. In Google Cloud Console (same project as your existing OAuth client):
+## B. GitHub Repository Secrets (`Piyushgore/ultron-cloud-worker`)
+
+**None required.** Because `Piyushgore/ultron-cloud-worker` is a public repository using GitHub Actions OIDC (`id-token: write`), you must **not** add any Vercel tokens, Google refresh tokens, or API keys to GitHub Secrets.
+
+---
+
+## C. Vercel Environment Variables (`Piyushgore/Ultron` — Production)
+
+Configure these under **Vercel -> Project Settings -> Environment Variables (Production)**:
+
+| Exact Name | Type | Platform | Required | Purpose | Where Its Value Comes From |
+|---|---|---|---|---|---|
+| `ULTRON_WORKER_GITHUB_OWNER` | Non-secret | Vercel | **Required** | GitHub owner/username validated in dispatch & OIDC `repository` claim | `Piyushgore` |
+| `ULTRON_WORKER_GITHUB_REPOSITORY` | Non-secret | Vercel | **Required** | Public worker repo name validated in dispatch & OIDC `repository` claim | `ultron-cloud-worker` |
+| `ULTRON_WORKER_GITHUB_WORKFLOW` | Non-secret | Vercel | Optional (defaults to `production.yml`) | Workflow filename dispatched and validated in OIDC `job_workflow_ref` | `production.yml` (must match `.github/workflows/production.yml`) |
+| `ULTRON_WORKER_GITHUB_REF` | Non-secret | Vercel | Optional (defaults to `main`) | Branch ref dispatched and validated in OIDC `ref` (`refs/heads/<ref>`) | `main` |
+| `ULTRON_WORKER_GITHUB_TOKEN` | **Secret** | Vercel | **Required** | Authenticates `workflow_dispatch`, run status polling, and run cancellation | GitHub -> Settings -> Developer settings -> Fine-grained PAT scoped **only** to `Piyushgore/ultron-cloud-worker` with **Actions: Read and write** |
+| `ULTRON_WORKER_OIDC_AUDIENCE` | Non-secret | Vercel | Optional (defaults to `ultron-cloud-worker`) | Expected `aud` claim verified on incoming GitHub OIDC JWTs | `ultron-cloud-worker` (must match GitHub variable) |
+| `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | Public API Key (origin-restricted) | Vercel | Optional (only needed for interactive Google Picker; built-in `Create / Verify ULTRON Studio` works without it) | Browser key for Google Picker folder dialog | Google Cloud Console -> Credentials -> API key restricted to **Google Picker API** + your Vercel HTTPS origin |
+
+*(Note: `VERCEL=1` is automatically set by Vercel in production and selects `GitHubActionsProductionWorkerProvider` automatically. Limits enforced: 1 active job, max 2 retries, 250 MB artifact cap.)*
+
+---
+
+## D. Google Cloud OAuth and Picker Configuration
+
+1. In Google Cloud Console (same project as your existing ULTRON OAuth client):
    - Enable **Google Drive API**.
-   - Enable **Google Picker API** (optional if using the built-in `Create / Verify ULTRON Studio` button; required only for interactive folder picking via Google Picker).
-2. Do **not** remove or replace existing YouTube/Calendar/Gmail OAuth scopes. ULTRON requests `https://www.googleapis.com/auth/drive.file` incrementally only when you click **Connect Google Drive** in `/studio`.
-3. Do **not** grant full `drive` or `drive.readonly` scopes.
+   - *(Optional)* Enable **Google Picker API** if you want to browse/select an existing Drive folder instead of using **Create / Verify ULTRON Studio**.
+2. Do **not** remove or alter existing YouTube, Calendar, or Gmail OAuth scopes.
+3. ULTRON requests `https://www.googleapis.com/auth/drive.file` incrementally only when you click **Connect Google Drive (`drive.file`)** in `/studio`. Never grant full `drive` or `drive.readonly` scopes.
 
 ---
 
-### 3. Vercel Environment Variables
-Add these server-side environment variables in your Vercel project (**Production**):
+## E. Manual Drive Connection in ULTRON Studio
 
-| Variable | Purpose |
-|---|---|
-| `ULTRON_WORKER_GITHUB_OWNER` | Your GitHub username/org owning `ultron-cloud-worker` |
-| `ULTRON_WORKER_GITHUB_REPOSITORY` | `ultron-cloud-worker` |
-| `ULTRON_WORKER_GITHUB_WORKFLOW` | `production.yml` |
-| `ULTRON_WORKER_GITHUB_REF` | `main` |
-| `ULTRON_WORKER_GITHUB_TOKEN` | Fine-grained token with Actions read/write on `ultron-cloud-worker` |
-| `ULTRON_WORKER_OIDC_AUDIENCE` | `ultron-cloud-worker` (must match workflow OIDC audience) |
-| `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | *(Optional)* Google Cloud API key restricted to Google Picker API + your Vercel origin |
-
-*(Note: GitHub's free public-repository `ubuntu-latest` runners do not guarantee unlimited throughput, unlimited storage, or uninterrupted execution. ULTRON enforces a 1 active job limit, max 2 retries, and 250 MB artifact cap to stay within free tier limits.)*
+1. Open `https://<your-vercel-domain>/studio`.
+2. In the **Google Drive Cloud Storage** section, click **Connect Google Drive (`drive.file`)** and approve the incremental consent prompt.
+3. Click **Create / Verify ULTRON Studio** (or **Select Folder (Picker)**) to verify/create the 7 subfolders (`01 - Generated Videos` through `07 - Project Data`).
+4. Confirm the UI displays **Folder Verified**.
 
 ---
 
-## First Cloud Production Test
-1. Push `main` in `~/Desktop/ultron-app` to deploy to Vercel.
-2. Open your deployed `/studio` page.
-3. Click **Connect Google Drive (`drive.file`)** and approve consent.
-4. Click **Create / Verify ULTRON Studio** (or **Google Picker**) and confirm **Folder Verified** appears.
-5. In Phase 2, generate & **Approve** a test idea.
-6. In Phase 3, select **Preview (480p CPU-Friendly)** and click **Start Production**.
-7. Confirm GitHub Actions runs `production.yml` on `ultron-cloud-worker`.
-8. Close your browser, reopen `/studio` later, and verify the job reaches `READY_FOR_REVIEW`.
-9. Inspect the MP4 player, quality control report, and Google Drive `ULTRON Studio` subfolders.
+## First-Test Readiness Checklist (12 Steps)
+
+1. **Verify public worker workflow is visible** *(Manual)*: Open `https://github.com/Piyushgore/ultron-cloud-worker/actions` and confirm **ULTRON Cloud Video Production** (`production.yml`) is listed.
+2. **Configure required GitHub repository variables** *(Manual)*: Set `ULTRON_APP_URL` (and optionally `ULTRON_WORKER_OIDC_AUDIENCE=ultron-cloud-worker`) in `ultron-cloud-worker` Actions Variables.
+3. **Configure required Vercel environment variables** *(Manual)*: Set `ULTRON_WORKER_GITHUB_OWNER=Piyushgore`, `ULTRON_WORKER_GITHUB_REPOSITORY=ultron-cloud-worker`, `ULTRON_WORKER_GITHUB_TOKEN` (fine-grained PAT), and `ULTRON_WORKER_OIDC_AUDIENCE=ultron-cloud-worker`, then redeploy Production on Vercel.
+4. **Connect Google Drive in ULTRON** *(Manual)*: Open `/studio` and click **Connect Google Drive (`drive.file`)**.
+5. **Select the dedicated `ULTRON Studio` folder** *(Manual)*: Click **Create / Verify ULTRON Studio** (or **Google Picker**) and verify **Folder Verified** status.
+6. **Verify worker authentication** *(Automatic on first run / observable)*: Ensure `ULTRON_APP_URL` matches your live Vercel origin (note: Vercel Deployment Protection / Password Protection must not block `/api/youtube-studio/worker/*`, or OIDC POST callbacks will get HTTP 401).
+7. **Start one 480p test production** *(Manual)*: Approve an idea in Phase 2, select **Preview (480p CPU-Friendly)** in Phase 3, and click **Start Production**.
+8. **Confirm GitHub Actions starts** *(Manual check)*: Confirm a new `workflow_dispatch` run starts on `Piyushgore/ultron-cloud-worker` with only `job_id` as input.
+9. **Confirm actual worker progress reaches ULTRON** *(Observe in `/studio`)*: Status advances through `ASSET_GENERATION` -> `NARRATION` -> `RENDERING` -> `QUALITY_CHECK` -> `READY_FOR_REVIEW`.
+10. **Confirm Kokoro narration and FFmpeg rendering** *(Observe in GitHub Actions logs & `/studio`)*: Worker reports `narrationProviderUsed: kokoro_local` (or `piper_local` fallback) and `qualityReport.overallPassed: true`.
+11. **Confirm the MP4 and project artifacts appear in Drive** *(Manual check)*: Check `ULTRON Studio / 01 - Generated Videos` (`.mp4`), `05 - Subtitles` (`.srt`), and `07 - Project Data` (`-manifest.json`), and test playback in `/studio`.
+12. **Reopen `/studio` and confirm job persistence** *(Manual check)*: Close the browser, reopen `/studio`, and confirm the completed `READY_FOR_REVIEW` draft and Drive playback persist across sessions.
