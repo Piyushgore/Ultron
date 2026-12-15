@@ -40,6 +40,8 @@ Configure these under **Vercel -> Project Settings -> Environment Variables (Pro
 | `ULTRON_WORKER_GITHUB_REF` | Non-secret | Vercel | Optional (defaults to `main`) | Branch ref dispatched and validated in OIDC `ref` (`refs/heads/<ref>`) | `main` |
 | `ULTRON_WORKER_GITHUB_TOKEN` | **Secret** | Vercel | **Required** | Authenticates `workflow_dispatch`, run status polling, and run cancellation | GitHub -> Settings -> Developer settings -> Fine-grained PAT scoped **only** to `Piyushgore/ultron-cloud-worker` with **Actions: Read and write** |
 | `ULTRON_WORKER_OIDC_AUDIENCE` | Non-secret | Vercel | Optional (defaults to `ultron-cloud-worker`) | Expected `aud` claim verified on incoming GitHub OIDC JWTs | `ultron-cloud-worker` (must match GitHub variable) |
+| `GOOGLE_DRIVE_CLIENT_ID` | Non-secret | Vercel | **Recommended** (falls back to `GOOGLE_CLIENT_ID` if unset, but dedicated client guarantees zero YouTube/Drive scope conflict) | Dedicated Google OAuth 2.0 Web Client ID used exclusively for `/api/auth/google/drive` | Google Cloud Console -> APIs & Services -> Credentials -> Create OAuth Client ID (Web application) |
+| `GOOGLE_DRIVE_CLIENT_SECRET` | **Secret** | Vercel | **Recommended** (required whenever `GOOGLE_DRIVE_CLIENT_ID` is set) | Dedicated Google OAuth 2.0 Client Secret for exchanging/refreshing `drive.file` tokens | Google Cloud Console -> same dedicated Drive OAuth Client |
 | `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | Public API Key (origin-restricted) | Vercel | Optional (only needed for interactive Google Picker; built-in `Create / Verify ULTRON Studio` works without it) | Browser key for Google Picker folder dialog | Google Cloud Console -> Credentials -> API key restricted to **Google Picker API** + your Vercel HTTPS origin |
 
 *(Note: `VERCEL=1` is automatically set by Vercel in production and selects `GitHubActionsProductionWorkerProvider` automatically. Limits enforced: 1 active job, max 2 retries, 250 MB artifact cap.)*
@@ -51,8 +53,11 @@ Configure these under **Vercel -> Project Settings -> Environment Variables (Pro
 1. In Google Cloud Console (same project as your existing ULTRON OAuth client):
    - Enable **Google Drive API**.
    - *(Optional)* Enable **Google Picker API** if you want to browse/select an existing Drive folder instead of using **Create / Verify ULTRON Studio**.
-2. Do **not** remove or alter existing YouTube, Calendar, or Gmail OAuth scopes.
-3. ULTRON requests `https://www.googleapis.com/auth/drive.file` incrementally only when you click **Connect Google Drive (`drive.file`)** in `/studio`. Never grant full `drive` or `drive.readonly` scopes.
+2. Create a **dedicated OAuth 2.0 Client ID (Web application)** for Google Drive (`GOOGLE_DRIVE_CLIENT_ID` / `GOOGLE_DRIVE_CLIENT_SECRET`) so Drive authorization is 100% isolated from your existing YouTube/Calendar/Gmail OAuth client:
+   - **Authorized redirect URI (Production):** `https://<your-vercel-domain>/api/auth/google/drive/callback`
+   - **Authorized redirect URI (Local dev, optional):** `http://localhost:3000/api/auth/google/drive/callback`
+3. Do **not** modify or remove your existing `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` or existing YouTube, Calendar, or Gmail OAuth scopes.
+4. ULTRON's Drive OAuth flow (`/api/auth/google/drive`) requests **only** `openid`, `userinfo.email`, and `https://www.googleapis.com/auth/drive.file`, without `include_granted_scopes=true`. Never grant full `drive` or `drive.readonly` scopes.
 
 ---
 

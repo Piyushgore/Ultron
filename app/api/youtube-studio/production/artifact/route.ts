@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { NextResponse } from "next/server";
-import { getValidGoogleAccessToken } from "@/lib/server/google-oauth";
 import { fetchDriveFileResponse } from "@/lib/server/youtube-studio/cloud/drive";
+import { getValidDriveAccessToken } from "@/lib/server/youtube-studio/cloud/drive-oauth";
 import {
   resolveSafeArtifactPath,
   validateSafeArtifactFilename,
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
         (a) => a.filename === safeFile
       );
       if (driveMatch?.driveFileId) {
-        const { accessToken } = await getValidGoogleAccessToken();
+        const { accessToken } = await getValidDriveAccessToken();
         if (!accessToken) {
           return NextResponse.json(
             { error: "Google Drive session is not connected." },

@@ -367,3 +367,21 @@ export function getCloudWorkerConfig() {
     maxFileSizeMb: 250,
   };
 }
+
+export function getGoogleDriveOAuthConfig() {
+  const dedicatedClientId = getRequiredEnv("GOOGLE_DRIVE_CLIENT_ID");
+  const dedicatedClientSecret = getRequiredEnv("GOOGLE_DRIVE_CLIENT_SECRET");
+  if (dedicatedClientId || dedicatedClientSecret) {
+    return {
+      clientId: dedicatedClientId,
+      clientSecret: dedicatedClientSecret,
+      usingDedicatedClient: true,
+    };
+  }
+  const fallback = getGoogleOAuthConfig();
+  return {
+    clientId: fallback.clientId,
+    clientSecret: fallback.clientSecret,
+    usingDedicatedClient: false,
+  };
+}

@@ -39,7 +39,10 @@ interface CloudStatusView {
   configured: boolean;
   reason: string | null;
   drive: {
-    googleConnected: boolean;
+    driveConnected: boolean;
+    driveEmail: string | null;
+    usingDedicatedDriveClient: boolean;
+    driveOAuthConfigured: boolean;
     hasDriveScope: boolean;
     authorizeUrl: string;
     folderSelected: boolean;
@@ -346,9 +349,18 @@ export function YouTubeProductionPanel() {
                   ? "Folder Verified"
                   : cloudStatus.drive.hasDriveScope
                     ? "Select Folder"
-                    : "Scope Needed"}
+                    : "Connect Drive"}
               </span>
             </div>
+
+            {cloudStatus.drive.driveConnected && (
+              <div className="text-[11px] text-zinc-400">
+                Drive Account:{" "}
+                <span className="text-zinc-200">
+                  {cloudStatus.drive.driveEmail || "Connected (drive.file only)"}
+                </span>
+              </div>
+            )}
 
             {cloudStatus.drive.config && (
               <div className="text-[11px] text-zinc-300 flex items-center gap-1.5">
@@ -389,18 +401,16 @@ export function YouTubeProductionPanel() {
                   >
                     Google Picker
                   </button>
-                  {cloudStatus.drive.folderSelected && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void postDriveAction({ action: "disconnect" })
-                      }
-                      className="rounded-lg border border-rose-400/35 bg-rose-400/10 px-2.5 py-1 text-[11px] text-rose-300 cursor-pointer disabled:opacity-40"
-                    >
-                      Disconnect Drive
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void postDriveAction({ action: "disconnect" })
+                    }
+                    className="rounded-lg border border-rose-400/35 bg-rose-400/10 px-2.5 py-1 text-[11px] text-rose-300 cursor-pointer disabled:opacity-40"
+                  >
+                    Disconnect Google Drive
+                  </button>
                 </>
               )}
             </div>

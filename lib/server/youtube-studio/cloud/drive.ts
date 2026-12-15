@@ -1,11 +1,12 @@
-import {
-  GOOGLE_DRIVE_FILE_SCOPE,
-  getValidGoogleAccessToken,
-} from "@/lib/server/google-oauth";
+import { getGoogleDriveOAuthConfig } from "@/lib/env";
 import {
   readEncryptedVaultKey,
   writeEncryptedVaultKey,
 } from "@/lib/server/vault-store";
+import {
+  GOOGLE_DRIVE_FILE_SCOPE,
+  getValidDriveAccessToken,
+} from "./drive-oauth";
 
 const DRIVE_VAULT_KEY = "yt_studio_drive_v1";
 
@@ -43,17 +44,21 @@ const defaultStore: Required<Pick<DriveStoreDeps, "read" | "write">> = {
 };
 
 export async function getDriveConnectionStatus(deps: DriveStoreDeps = {}) {
-  const { session, accessToken } = await getValidGoogleAccessToken();
+  const { session, accessToken } = await getValidDriveAccessToken();
+  const oauthCfg = getGoogleDriveOAuthConfig();
   const hasDriveScope = Boolean(
     session?.scopes.includes(GOOGLE_DRIVE_FILE_SCOPE)
   );
   const config = await (deps.read ?? defaultStore.read)().catch(() => null);
 
   return {
-    googleConnected: Boolean(session && accessToken),
+    driveConnected: Boolean(session && accessToken && hasDriveScope),
+    driveEmail: session?.email || null,
+    usingDedicatedDriveClient: oauthCfg.usingDedicatedClient,
+    driveOAuthConfigured: Boolean(oauthCfg.clientId && oauthCfg.clientSecret),
     hasDriveScope,
     requiredScope: GOOGLE_DRIVE_FILE_SCOPE,
-    authorizeUrl: "/api/auth/google?drive=1&next=/studio",
+    authorizeUrl: "/api/auth/google/drive?next=/studio",
     folderSelected: Boolean(config?.parentFolderId),
     folderVerified: Boolean(
       config?.parentFolderId &&

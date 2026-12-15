@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import {
-  GOOGLE_DRIVE_FILE_SCOPE,
-  getValidGoogleAccessToken,
-} from "@/lib/server/google-oauth";
-import {
   createOrSelectDefaultStudioFolder,
   disconnectDriveConfig,
   getDriveConnectionStatus,
   verifyAndPrepareStudioFolder,
 } from "@/lib/server/youtube-studio/cloud/drive";
+import {
+  GOOGLE_DRIVE_FILE_SCOPE,
+  clearDriveAuthSession,
+  getValidDriveAccessToken,
+} from "@/lib/server/youtube-studio/cloud/drive-oauth";
 
 export async function GET(request: Request) {
   try {
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
 
     let pickerToken: string | null = null;
     if (includePickerToken && status.hasDriveScope) {
-      const { accessToken } = await getValidGoogleAccessToken();
+      const { accessToken } = await getValidDriveAccessToken();
       pickerToken = accessToken;
     }
 
@@ -44,14 +45,15 @@ export async function POST(request: Request) {
 
     if (action === "disconnect") {
       await disconnectDriveConfig();
+      await clearDriveAuthSession();
       const status = await getDriveConnectionStatus();
       return NextResponse.json(status, { status: 200 });
     }
 
-    const { session, accessToken } = await getValidGoogleAccessToken();
+    const { session, accessToken } = await getValidDriveAccessToken();
     if (!session || !accessToken) {
       return NextResponse.json(
-        { error: "Google account is not connected." },
+        { error: "Google Drive is not connected." },
         { status: 401 }
       );
     }
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error:
-            "Google Drive (drive.file) scope is not granted. Click Authorize Google Drive first.",
+            "Google Drive (drive.file) scope is not granted. Click Connect Google Drive first.",
         },
         { status: 403 }
       );

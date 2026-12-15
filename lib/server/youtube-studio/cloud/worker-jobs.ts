@@ -1,7 +1,7 @@
 import {
   GOOGLE_DRIVE_FILE_SCOPE,
-  getValidGoogleAccessToken,
-} from "@/lib/server/google-oauth";
+  getValidDriveAccessToken,
+} from "./drive-oauth";
 import { readPersistedStrategy } from "../strategy/store";
 import type { ContentIdea } from "../strategy/types";
 import { generateOriginalProductionScript } from "../production/script-generator";
@@ -65,7 +65,7 @@ async function syncManifestToDriveBestEffort(
     if (!driveCfg?.subfolders?.["07 - Project Data"]) return;
     const auth = deps?.accessToken
       ? { accessToken: deps.accessToken }
-      : await getValidGoogleAccessToken();
+      : await getValidDriveAccessToken();
     if (!auth.accessToken) return;
 
     const uploaded = await uploadJsonManifestToDrive({
@@ -423,7 +423,7 @@ export async function issueWorkerDriveAccessToken(params: {
   jobId: string;
   claims: GitHubOidcClaims;
   storeDeps?: ProductionStoreDeps;
-  getAuth?: typeof getValidGoogleAccessToken;
+  getAuth?: typeof getValidDriveAccessToken;
 }): Promise<{ accessToken: string; expiresAt: number; scope: string }> {
   const job = await getProductionJob(params.jobId, params.storeDeps);
   if (!job) throw new Error("Production job not found.");
@@ -437,10 +437,10 @@ export async function issueWorkerDriveAccessToken(params: {
   }
 
   const { session, accessToken } = await (
-    params.getAuth ?? getValidGoogleAccessToken
+    params.getAuth ?? getValidDriveAccessToken
   )();
   if (!session || !accessToken) {
-    throw new Error("Google session is not connected.");
+    throw new Error("Google Drive session is not connected.");
   }
   if (!session.scopes.includes(GOOGLE_DRIVE_FILE_SCOPE)) {
     throw new Error("Google Drive drive.file scope is not authorized.");

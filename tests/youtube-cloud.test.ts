@@ -4,7 +4,16 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { GOOGLE_DRIVE_FILE_SCOPE } from "@/lib/server/google-oauth";
+import {
+  GOOGLE_DRIVE_FILE_SCOPE,
+  buildGoogleAuthUrl,
+} from "@/lib/server/google-oauth";
+import {
+  buildDriveAuthUrl,
+  completeDriveOAuthCallback,
+  getValidDriveAccessToken,
+  type DriveAuthSession,
+} from "@/lib/server/youtube-studio/cloud/drive-oauth";
 import {
   verifyAndPrepareStudioFolder,
   type DriveConnectionConfig,
@@ -344,6 +353,7 @@ test("GitHub Actions dispatch, Drive verification, token broker, duplicate claim
         refreshToken: "SECRET_REFRESH_TOKEN",
         expiresAt: Date.now() + 300_000,
         scopes: [GOOGLE_DRIVE_FILE_SCOPE],
+        connectedAt: "2026-12-15T00:00:00Z",
       },
     }),
   });
@@ -415,4 +425,132 @@ test("GitHub Actions dispatch, Drive verification, token broker, duplicate claim
     recursive: true,
     force: true,
   }).catch(() => {});
+});
+
+test("Isolated Drive OAuth: never mixes YouTube/Gmail/Calendar scopes and preserves primary Google OAuth", async () => {
+  const driveAuthUrl = buildDriveAuthUrl({
+    baseUrl: "https://ultron.example.com",
+    state: "drive-nonce-1",
+    clientIdOverride: "drive-client-id.apps.googleusercontent.com",
+  });
+  assert.ok(driveAuthUrl);
+  const parsedDrive = new URL(driveAuthUrl);
+  assert.equal(
+    parsedDrive.searchParams.get("client_id"),
+    "drive-client-id.apps.googleusercontent.com"
+  );
+  assert.equal(
+    parsedDrive.searchParams.get("redirect_uri"),
+    "https://ultron.example.com/api/auth/google/drive/callback"
+  );
+  assert.equal(parsedDrive.searchParams.get("include_granted_scopes"), null);
+  const driveScopes = (parsedDrive.searchParams.get("scope") || "").split(" ");
+  assert.deepEqual(driveScopes, [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    GOOGLE_DRIVE_FILE_SCOPE,
+  ]);
+  assert.ok(!driveScopes.some((s) => s.includes("youtube")));
+  assert.ok(!driveScopes.some((s) => s.includes("gmail")));
+  assert.ok(!driveScopes.some((s) => s.includes("calendar")));
+
+  // Primary Google OAuth URL never requests drive.file
+  const prevClientId = process.env.GOOGLE_CLIENT_ID;
+  process.env.GOOGLE_CLIENT_ID = "primary-client-id.apps.googleusercontent.com";
+  try {
+    const primaryAuthUrl = buildGoogleAuthUrl({
+      baseUrl: "https://ultron.example.com",
+      state: "google-nonce-1",
+      includeYouTubeAnalytics: true,
+    });
+    assert.ok(primaryAuthUrl);
+    const parsedPrimary = new URL(primaryAuthUrl);
+    const primaryScopes = (parsedPrimary.searchParams.get("scope") || "").split(
+      " "
+    );
+    assert.ok(!primaryScopes.includes(GOOGLE_DRIVE_FILE_SCOPE));
+    assert.ok(
+      primaryScopes.includes("https://www.googleapis.com/auth/youtube.readonly")
+    );
+  } finally {
+    if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevClientId;
+  }
+
+  // Drive callback stores session in dedicated Drive vault store & refreshes independently
+  const vaultState: { session: DriveAuthSession | null } = { session: null };
+  const storeDeps = {
+    read: async () => vaultState.session,
+    write: async (s: DriveAuthSession | null) => {
+      vaultState.session = s;
+    },
+    oauthConfig: {
+      clientId: "drive-client-id",
+      clientSecret: "drive-client-secret",
+      usingDedicatedClient: true,
+    },
+    now: () => 1_765_000_000_000,
+    fetchFn: (async (input: string | URL) => {
+      const u = String(input);
+      assert.equal(u, "https://oauth2.googleapis.com/token");
+      return new Response(
+        JSON.stringify({
+          access_token: "drive-access-1",
+          refresh_token: "drive-refresh-1",
+          expires_in: 3600,
+          scope: `openid https://www.googleapis.com/auth/userinfo.email ${GOOGLE_DRIVE_FILE_SCOPE}`,
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch,
+  };
+
+  const session = await completeDriveOAuthCallback({
+    code: "auth-code-1",
+    redirectUri: "https://ultron.example.com/api/auth/google/drive/callback",
+    deps: storeDeps,
+    fetchProfile: async () => ({ email: "drive-owner@example.com" }),
+  });
+  assert.equal(session.email, "drive-owner@example.com");
+  assert.equal(session.refreshToken, "drive-refresh-1");
+  assert.equal(vaultState.session?.refreshToken, "drive-refresh-1");
+
+  // Rejects callback if Google did not grant drive.file
+  await assert.rejects(
+    () =>
+      completeDriveOAuthCallback({
+        code: "auth-code-2",
+        redirectUri:
+          "https://ultron.example.com/api/auth/google/drive/callback",
+        deps: {
+          ...storeDeps,
+          fetchFn: (async () =>
+            new Response(
+              JSON.stringify({
+                access_token: "x",
+                expires_in: 3600,
+                scope: "openid email",
+              }),
+              { status: 200 }
+            )) as typeof fetch,
+        },
+      }),
+    /drive\.file/i
+  );
+
+  // Refreshes expired Drive token independently without touching primary Google session
+  const refreshed = await getValidDriveAccessToken({
+    ...storeDeps,
+    now: () => 1_765_000_000_000 + 4_000_000,
+    fetchFn: (async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "drive-access-refreshed",
+          expires_in: 3600,
+        }),
+        { status: 200 }
+      )) as typeof fetch,
+  });
+  assert.equal(refreshed.accessToken, "drive-access-refreshed");
+  assert.equal(vaultState.session?.refreshToken, "drive-refresh-1");
 });

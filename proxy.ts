@@ -9,6 +9,7 @@ const PUBLIC_API_PREFIXES = [
   "/api/auth/unlock",
   "/api/auth/logout",
   "/api/auth/google/callback",
+  "/api/auth/google/drive/callback",
   "/api/webhooks/",
 ];
 
