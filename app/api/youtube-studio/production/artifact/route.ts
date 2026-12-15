@@ -1,6 +1,13 @@
 import { promises as fs } from "node:fs";
 import { NextResponse } from "next/server";
-import { resolveSafeArtifactPath } from "@/lib/server/youtube-studio/production/storage";
+import { getValidGoogleAccessToken } from "@/lib/server/google-oauth";
+import { fetchDriveFileResponse } from "@/lib/server/youtube-studio/cloud/drive";
+import {
+  resolveSafeArtifactPath,
+  validateSafeArtifactFilename,
+  validateSafeJobId,
+} from "@/lib/server/youtube-studio/production/storage";
+import { getProductionJob } from "@/lib/server/youtube-studio/production/store";
 
 function getMimeType(filename: string): string {
   if (filename.endsWith(".mp4")) return "video/mp4";
@@ -17,9 +24,56 @@ export async function GET(request: Request) {
     const file = url.searchParams.get("file") || "";
     const download = url.searchParams.get("download") === "1";
 
-    const fullPath = resolveSafeArtifactPath(jobId, file);
+    const safeJobId = validateSafeJobId(jobId);
+    const safeFile = validateSafeArtifactFilename(file);
+    const fullPath = resolveSafeArtifactPath(safeJobId, safeFile);
     const stat = await fs.stat(fullPath).catch(() => null);
     if (!stat || !stat.isFile()) {
+      // Fall back to Google Drive artifact stream when produced on cloud worker
+      const job = await getProductionJob(safeJobId);
+      const driveMatch = job?.driveArtifacts?.find(
+        (a) => a.filename === safeFile
+      );
+      if (driveMatch?.driveFileId) {
+        const { accessToken } = await getValidGoogleAccessToken();
+        if (!accessToken) {
+          return NextResponse.json(
+            { error: "Google Drive session is not connected." },
+            { status: 401 }
+          );
+        }
+        const driveRes = await fetchDriveFileResponse({
+          accessToken,
+          fileId: driveMatch.driveFileId,
+          rangeHeader: request.headers.get("range"),
+        });
+        if (!driveRes.ok && driveRes.status !== 206) {
+          return NextResponse.json(
+            { error: "Failed to stream artifact from Google Drive." },
+            { status: driveRes.status }
+          );
+        }
+        const respHeaders = new Headers({
+          "Content-Type": getMimeType(safeFile),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-store",
+        });
+        if (download) {
+          respHeaders.set(
+            "Content-Disposition",
+            `attachment; filename="${safeFile}"`
+          );
+        }
+        const contentRange = driveRes.headers.get("content-range");
+        if (contentRange) respHeaders.set("Content-Range", contentRange);
+        const contentLength = driveRes.headers.get("content-length");
+        if (contentLength) respHeaders.set("Content-Length", contentLength);
+
+        return new Response(driveRes.body, {
+          status: driveRes.status,
+          headers: respHeaders,
+        });
+      }
       return NextResponse.json({ error: "Artifact not found." }, { status: 404 });
     }
 

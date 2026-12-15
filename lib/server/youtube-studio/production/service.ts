@@ -1,4 +1,11 @@
 import crypto from "node:crypto";
+import {
+  prepareAndDispatchCloudJob,
+} from "../cloud/worker-jobs";
+import {
+  GitHubActionsProductionWorkerProvider,
+  selectProductionWorkerProvider,
+} from "../cloud/worker-provider";
 import { readPersistedStrategy } from "../strategy/store";
 import type { ContentIdea } from "../strategy/types";
 import {
@@ -314,11 +321,56 @@ export async function startProductionForIdea(
   await saveProductionJob(job, storeDeps);
 
   if (params.runSynchronously) {
+    if (envOrVercel()) {
+      throw new Error(
+        "CLOUD_WORKER_NOT_CONFIGURED: Local synchronous rendering is unsupported on Vercel."
+      );
+    }
     return runProductionPipeline(job.id, deps);
   }
 
-  void runProductionPipeline(job.id, deps);
-  return job;
+  const provider = selectProductionWorkerProvider({
+    onRunLocal: (id) => {
+      void runProductionPipeline(id, deps);
+    },
+  });
+
+  if (provider.mode === "github_actions") {
+    const cfg = provider.isConfigured();
+    if (!cfg.available) {
+      const errMsg = `CLOUD_WORKER_NOT_CONFIGURED: ${
+        cfg.reason ||
+        "Configure ULTRON_WORKER_GITHUB_OWNER, ULTRON_WORKER_GITHUB_REPOSITORY, and ULTRON_WORKER_GITHUB_TOKEN on Vercel."
+      }`;
+      await saveProductionJob(
+        {
+          ...job,
+          workerMode: "github_actions",
+          status: "FAILED",
+          failureCategory: "dispatch_error",
+          retryEligible: true,
+          currentStageLabel: "Cloud worker not configured",
+          error: errMsg,
+          updatedAt: nowFn().toISOString(),
+        },
+        storeDeps
+      );
+      throw new Error(errMsg);
+    }
+    return prepareAndDispatchCloudJob({
+      job,
+      provider,
+      storeDeps,
+      getIdeaById: deps.getIdeaById,
+    });
+  }
+
+  await provider.dispatchJob(job);
+  return { ...job, workerMode: "local" };
+}
+
+function envOrVercel(): boolean {
+  return process.env.VERCEL === "1";
 }
 
 export async function cancelProductionJob(
@@ -333,9 +385,15 @@ export async function cancelProductionJob(
   const job = await getProductionJob(jobId, storeDeps);
   if (!job) throw new Error("Production job not found.");
 
+  if (job.workerMode === "github_actions" && job.githubRunId) {
+    const cloudProvider = new GitHubActionsProductionWorkerProvider();
+    await cloudProvider.cancelRun(job).catch(() => {});
+  }
+
   const next: ProductionJob = {
     ...job,
     status: "CANCELLED",
+    failureCategory: "cancelled",
     currentStageLabel: "Cancelled by operator",
     updatedAt: (deps.now ?? (() => new Date()))().toISOString(),
   };
@@ -375,7 +433,41 @@ export async function retryProductionJob(
   if (params?.runSynchronously) {
     return runProductionPipeline(job.id, deps);
   }
-  void runProductionPipeline(job.id, deps);
+
+  const provider = selectProductionWorkerProvider({
+    onRunLocal: (id) => {
+      void runProductionPipeline(id, deps);
+    },
+  });
+  if (provider.mode === "github_actions") {
+    const cfg = provider.isConfigured();
+    if (!cfg.available) {
+      const errMsg = `CLOUD_WORKER_NOT_CONFIGURED: ${
+        cfg.reason || "Cloud worker is not configured."
+      }`;
+      await saveProductionJob(
+        {
+          ...next,
+          workerMode: "github_actions",
+          status: "FAILED",
+          failureCategory: "dispatch_error",
+          currentStageLabel: "Cloud worker not configured",
+          error: errMsg,
+          updatedAt: (deps.now ?? (() => new Date()))().toISOString(),
+        },
+        storeDeps
+      );
+      throw new Error(errMsg);
+    }
+    return prepareAndDispatchCloudJob({
+      job: next,
+      provider,
+      storeDeps,
+      getIdeaById: deps.getIdeaById,
+    });
+  }
+
+  await provider.dispatchJob(next);
   return next;
 }
 

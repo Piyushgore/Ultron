@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import fsSync, { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -6,14 +6,31 @@ const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{3,80}$/;
 const SAFE_FILE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,120}$/;
 const MIN_FREE_DISK_BYTES = 250 * 1024 * 1024; // 250 MB safety floor
 
+function isDirectoryWritableSync(dirPath: string): boolean {
+  try {
+    fsSync.accessSync(dirPath, fsSync.constants.W_OK | fsSync.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getStudioArtifactsRoot(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  deps?: { homedir?: () => string; tmpdir?: () => string }
 ): string {
   const override = env.ULTRON_STUDIO_ARTIFACTS_DIR?.trim();
   if (override) {
     return path.resolve(override);
   }
-  return path.join(os.homedir(), ".ultron-agent", "studio-artifacts");
+
+  const home = (env.HOME?.trim() || (deps?.homedir ?? os.homedir)()).trim();
+  if (home && isDirectoryWritableSync(home)) {
+    return path.join(home, ".ultron-agent", "studio-artifacts");
+  }
+
+  const tmp = (deps?.tmpdir ?? os.tmpdir)();
+  return path.join(tmp, "ultron-studio-artifacts");
 }
 
 export function validateSafeJobId(jobId: string): string {
@@ -77,8 +94,10 @@ export async function assertSufficientDiskSpace(
   targetDir: string,
   minBytes: number = MIN_FREE_DISK_BYTES
 ): Promise<void> {
+  await fs.mkdir(targetDir, { recursive: true });
+  await fs.access(targetDir, fsSync.constants.W_OK | fsSync.constants.X_OK);
+
   try {
-    await fs.mkdir(targetDir, { recursive: true });
     const stats = await fs.statfs(targetDir);
     const freeBytes = Number(stats.bavail) * Number(stats.bsize);
     if (Number.isFinite(freeBytes) && freeBytes < minBytes) {
@@ -92,7 +111,7 @@ export async function assertSufficientDiskSpace(
     if (err instanceof Error && /Insufficient disk space/i.test(err.message)) {
       throw err;
     }
-    // Ignore statfs unavailability on exotic virtual filesystems
+    // Ignore statfs unavailability only if the filesystem itself doesn't support statfs
   }
 }
 

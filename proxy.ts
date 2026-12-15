@@ -30,6 +30,11 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Cloud production worker endpoints authenticate via GitHub OIDC JWT inside each route handler
+  if (pathname.startsWith("/api/youtube-studio/worker/")) {
+    return NextResponse.next();
+  }
+
   if (PUBLIC_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return NextResponse.next();
   }

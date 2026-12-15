@@ -87,6 +87,14 @@ export interface QualityReport {
   suggestedCorrections: string[];
 }
 
+export interface DriveArtifactRecord {
+  filename: string;
+  driveFileId: string;
+  subfolder: string;
+  sha256?: string;
+  sizeBytes?: number;
+}
+
 export interface ProductionJob {
   id: string;
   ideaId: string;
@@ -106,6 +114,26 @@ export interface ProductionJob {
   videoRef?: string;
   qualityReport?: QualityReport;
   narrationProviderUsed?: "kokoro_local" | "piper_local";
+  // Cloud worker & Drive metadata (Phase 3 Web-First Cloud Upgrade)
+  workerMode?: "local" | "github_actions";
+  githubRunId?: number;
+  workerIdentity?: string;
+  attemptNumber?: number;
+  lastHeartbeatAt?: string;
+  startedAt?: string;
+  dispatchedAt?: string;
+  lastSuccessfulStage?: string;
+  failureCategory?:
+    | "dispatch_error"
+    | "worker_timeout"
+    | "narration_error"
+    | "render_error"
+    | "drive_upload_error"
+    | "qc_failed"
+    | "cancelled";
+  retryEligible?: boolean;
+  driveManifestFileId?: string;
+  driveArtifacts?: DriveArtifactRecord[];
   createdAt: string;
   updatedAt: string;
   completedAt?: string;

@@ -5,7 +5,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clapperboard,
+  Cloud,
   Download,
+  FolderCheck,
+  HardDrive,
   Loader2,
   Play,
   RotateCcw,
@@ -31,9 +34,28 @@ const ACTIVE_STATES = new Set([
   "QUALITY_CHECK",
 ]);
 
+interface CloudStatusView {
+  workerMode: "local" | "github_actions";
+  configured: boolean;
+  reason: string | null;
+  drive: {
+    googleConnected: boolean;
+    hasDriveScope: boolean;
+    authorizeUrl: string;
+    folderSelected: boolean;
+    folderVerified: boolean;
+    config: {
+      parentFolderId: string;
+      parentFolderName: string;
+      verifiedAt: string;
+    } | null;
+  };
+}
+
 export function YouTubeProductionPanel() {
   const [approvedIdeas, setApprovedIdeas] = useState<ContentIdea[]>([]);
   const [jobs, setJobs] = useState<ProductionJob[]>([]);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatusView | null>(null);
   const [presetByIdea, setPresetByIdea] = useState<Record<string, RenderPresetId>>(
     {}
   );
@@ -54,8 +76,14 @@ export function YouTubeProductionPanel() {
         );
       }
       if (prodRes.ok) {
-        const prod = (await prodRes.json()) as { jobs?: ProductionJob[] };
+        const prod = (await prodRes.json()) as {
+          jobs?: ProductionJob[];
+          cloudStatus?: CloudStatusView;
+        };
         setJobs(prod.jobs || []);
+        if (prod.cloudStatus) {
+          setCloudStatus(prod.cloudStatus);
+        }
       }
     } catch {
       // ignore transient polling errors
@@ -84,10 +112,13 @@ export function YouTubeProductionPanel() {
         if (prod?.jobs) {
           setJobs(prod.jobs as ProductionJob[]);
         }
+        if (prod?.cloudStatus) {
+          setCloudStatus(prod.cloudStatus as CloudStatusView);
+        }
       })
       .catch(() => {});
 
-    return () => {
+  return () => {
       cancelled = true;
     };
   }, []);
@@ -98,7 +129,7 @@ export function YouTubeProductionPanel() {
     const timer = setInterval(() => {
       void refreshData();
     }, 2500);
-    return () => clearInterval(timer);
+  return () => clearInterval(timer);
   }, [hasActiveJob, refreshData]);
 
   const postAction = async (payload: Record<string, unknown>) => {
@@ -122,6 +153,119 @@ export function YouTubeProductionPanel() {
         err instanceof Error ? err.message : "Production action failed."
       );
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const postDriveAction = async (payload: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/drive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Google Drive action failed.");
+      }
+      await refreshData();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Google Drive action failed."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openGooglePicker = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/drive?picker=1", {
+        cache: "no-store",
+      });
+      const data = (await res.json()) as {
+        pickerToken?: string | null;
+        pickerApiKey?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !data.pickerToken) {
+        throw new Error(data.error || "Authorize Google Drive first.");
+      }
+      if (!data.pickerApiKey) {
+        throw new Error(
+          "Google Picker API key (NEXT_PUBLIC_GOOGLE_PICKER_API_KEY) is not configured. Use 'Create / Verify ULTRON Studio Folder' instead."
+        );
+      }
+      const win = window as unknown as {
+        gapi?: {
+          load: (lib: string, cb: () => void) => void;
+        };
+        google?: {
+          picker?: {
+            PickerBuilder: new () => {
+              addView: (v: unknown) => unknown;
+              setOAuthToken: (t: string) => unknown;
+              setDeveloperKey: (k: string) => unknown;
+              setCallback: (cb: (d: { action?: string; docs?: Array<{ id: string }> }) => void) => unknown;
+              build: () => { setVisible: (v: boolean) => void };
+            };
+            DocsView: new (id?: unknown) => {
+              setIncludeFolders: (b: boolean) => unknown;
+              setSelectFolderEnabled: (b: boolean) => unknown;
+            };
+            ViewId: { FOLDERS: unknown };
+            Action: { PICKED: string };
+          };
+        };
+      };
+
+      await new Promise<void>((resolve, reject) => {
+        if (win.gapi) {
+          resolve();
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = "https://apis.google.com/js/api.js";
+        script.onload = () => resolve();
+        script.onerror = () =>
+          reject(new Error("Failed to load Google Picker script."));
+        document.body.appendChild(script);
+      });
+
+      win.gapi?.load("picker", () => {
+        const pickerNs = win.google?.picker;
+        if (!pickerNs) {
+          setError("Google Picker failed to initialize.");
+          setBusy(false);
+          return;
+        }
+        const view = new pickerNs.DocsView(pickerNs.ViewId.FOLDERS);
+        view.setIncludeFolders(true);
+        view.setSelectFolderEnabled(true);
+        const builder = new pickerNs.PickerBuilder();
+        builder.addView(view);
+        builder.setOAuthToken(data.pickerToken!);
+        builder.setDeveloperKey(data.pickerApiKey!);
+        builder.setCallback((picked) => {
+          if (picked.action === pickerNs.Action.PICKED && picked.docs?.[0]?.id) {
+            void postDriveAction({
+              action: "select_folder",
+              folderId: picked.docs[0].id,
+            });
+          } else {
+            setBusy(false);
+          }
+        });
+        builder.build().setVisible(true);
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to open Google Picker."
+      );
       setBusy(false);
     }
   };
@@ -154,6 +298,116 @@ export function YouTubeProductionPanel() {
         </div>
       )}
 
+      {/* Cloud Worker & Google Drive Connection Status */}
+      {cloudStatus && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                <Cloud className="h-3.5 w-3.5 text-[#00e5ff]" />
+                <span>
+                  Worker:{" "}
+                  {cloudStatus.workerMode === "github_actions"
+                    ? "GitHub Actions (ubuntu-latest)"
+                    : "Local Linux Host"}
+                </span>
+              </span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                  cloudStatus.configured
+                    ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                    : "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                }`}
+              >
+                {cloudStatus.configured ? "Ready" : "Not Configured"}
+              </span>
+            </div>
+            {cloudStatus.reason && (
+              <p className="text-[11px] text-amber-300/90">
+                {cloudStatus.reason}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                <HardDrive className="h-3.5 w-3.5 text-[#00e5ff]" />
+                <span>Google Drive (ULTRON Studio)</span>
+              </span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                  cloudStatus.drive.folderVerified
+                    ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                    : "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                }`}
+              >
+                {cloudStatus.drive.folderVerified
+                  ? "Folder Verified"
+                  : cloudStatus.drive.hasDriveScope
+                    ? "Select Folder"
+                    : "Scope Needed"}
+              </span>
+            </div>
+
+            {cloudStatus.drive.config && (
+              <div className="text-[11px] text-zinc-300 flex items-center gap-1.5">
+                <FolderCheck className="h-3.5 w-3.5 text-emerald-400" />
+                <span>
+                  Selected: {cloudStatus.drive.config.parentFolderName}
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {!cloudStatus.drive.hasDriveScope ? (
+                <a
+                  href={cloudStatus.drive.authorizeUrl}
+                  className="rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-400/25"
+                >
+                  Connect Google Drive (drive.file)
+                </a>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void postDriveAction({ action: "create_default" })
+                    }
+                    className="rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2.5 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/20 cursor-pointer disabled:opacity-40"
+                  >
+                    {cloudStatus.drive.folderVerified
+                      ? "Re-verify ULTRON Studio"
+                      : "Create / Verify ULTRON Studio"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void openGooglePicker()}
+                    className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
+                  >
+                    Google Picker
+                  </button>
+                  {cloudStatus.drive.folderSelected && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void postDriveAction({ action: "disconnect" })
+                      }
+                      className="rounded-lg border border-rose-400/35 bg-rose-400/10 px-2.5 py-1 text-[11px] text-rose-300 cursor-pointer disabled:opacity-40"
+                    >
+                      Disconnect Drive
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Approved Ideas Ready for Production */}
       <div className="space-y-2">
         <div className="text-[11px] uppercase text-zinc-400">
@@ -171,7 +425,7 @@ export function YouTubeProductionPanel() {
               const isRunning = jobs.some(
                 (j) => j.ideaId === idea.id && ACTIVE_STATES.has(j.status)
               );
-              return (
+  return (
                 <div
                   key={idea.id}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/40 p-3 text-xs"
@@ -242,7 +496,7 @@ export function YouTubeProductionPanel() {
           jobs.map((job) => {
             const isActive = ACTIVE_STATES.has(job.status);
             const isExpanded = expandedJobId === job.id;
-            return (
+  return (
               <div
                 key={job.id}
                 className="rounded-xl border border-white/10 bg-black/50 p-3.5 text-xs space-y-2.5"
@@ -261,9 +515,21 @@ export function YouTubeProductionPanel() {
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5">
                       {job.status} ({job.progressPct}%) &bull; {job.currentStageLabel}
+                      {job.workerMode && ` • ${job.workerMode}`}
+                      {job.attemptNumber && ` • Attempt #${job.attemptNumber}`}
+                      {job.githubRunId && ` • Run ${job.githubRunId}`}
                       {job.narrationProviderUsed &&
                         ` • Voice: ${job.narrationProviderUsed}`}
                     </div>
+                    {job.lastHeartbeatAt && (
+                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                        Last Heartbeat:{" "}
+                        {new Date(job.lastHeartbeatAt).toLocaleString()}
+                        {job.driveArtifacts &&
+                          job.driveArtifacts.length > 0 &&
+                          ` • Drive Artifacts: ${job.driveArtifacts.length}`}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">

@@ -341,3 +341,29 @@ export function getBaseUrl(request?: Request): string {
   }
   return "http://localhost:3000";
 }
+
+export function getCloudWorkerConfig() {
+  const owner = getRequiredEnv("ULTRON_WORKER_GITHUB_OWNER");
+  const repository = getRequiredEnv("ULTRON_WORKER_GITHUB_REPOSITORY");
+  const workflow =
+    getRequiredEnv("ULTRON_WORKER_GITHUB_WORKFLOW") || "production.yml";
+  const ref = getRequiredEnv("ULTRON_WORKER_GITHUB_REF") || "main";
+  const token = getRequiredEnv("ULTRON_WORKER_GITHUB_TOKEN");
+  const oidcAudience =
+    getRequiredEnv("ULTRON_WORKER_OIDC_AUDIENCE") || "ultron-cloud-worker";
+  const configured = Boolean(owner && repository && token);
+
+  return {
+    configured,
+    owner,
+    repository,
+    workflow,
+    ref,
+    token,
+    oidcAudience,
+    isVercelProduction: process.env.VERCEL === "1",
+    maxActiveJobs: 1,
+    maxRetries: 2,
+    maxFileSizeMb: 250,
+  };
+}

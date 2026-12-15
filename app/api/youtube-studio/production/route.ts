@@ -1,4 +1,10 @@
 import { NextResponse } from "next/server";
+import { getDriveConnectionStatus } from "@/lib/server/youtube-studio/cloud/drive";
+import { reconcileStaleCloudJobs } from "@/lib/server/youtube-studio/cloud/worker-jobs";
+import {
+  GitHubActionsProductionWorkerProvider,
+  selectProductionWorkerProvider,
+} from "@/lib/server/youtube-studio/cloud/worker-provider";
 import {
   cancelProductionJob,
   retryProductionJob,
@@ -13,11 +19,31 @@ import type {
 
 export async function GET() {
   try {
-    const jobs = await listProductionJobs();
-    return NextResponse.json({ jobs }, {
-      status: 200,
-      headers: { "Cache-Control": "no-store" },
+    const cloudProvider = new GitHubActionsProductionWorkerProvider();
+    const activeProvider = selectProductionWorkerProvider({
+      onRunLocal: () => {},
     });
+    const providerAvailability = activeProvider.isConfigured();
+    const [jobs, driveStatus] = await Promise.all([
+      reconcileStaleCloudJobs({ provider: cloudProvider }),
+      getDriveConnectionStatus(),
+    ]);
+
+    return NextResponse.json(
+      {
+        jobs,
+        cloudStatus: {
+          workerMode: activeProvider.mode,
+          configured: providerAvailability.available,
+          reason: providerAvailability.reason || null,
+          drive: driveStatus,
+        },
+      },
+      {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
   } catch (error) {
     const msg =
       error instanceof Error ? error.message : "Failed to load production jobs.";
