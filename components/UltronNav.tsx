@@ -6,13 +6,17 @@ import {
   Brain,
   Cpu,
   Download,
+  Film,
   Globe,
   Lock,
+  Menu,
   MessageSquare,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ULTRON_NAV_ITEMS, isNavItemActive } from "@/lib/navigation";
 import type { GoogleStatus } from "@/lib/types";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -20,12 +24,21 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
+const NAV_ICONS: Record<string, typeof Cpu> = {
+  "/": Cpu,
+  "/comms": MessageSquare,
+  "/memory": Brain,
+  "/hub": Globe,
+  "/studio": Film,
+};
+
 export function UltronNav(props: {
   muted?: boolean;
   onToggleMute?: () => void;
   googleStatus?: GoogleStatus | null;
 }) {
-  const pathname = usePathname();
+  const pathname = usePathname() || "/";
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
@@ -52,17 +65,10 @@ export function UltronNav(props: {
     window.location.reload();
   };
 
-  const navItems = [
-    { href: "/", label: "Core", icon: Cpu },
-    { href: "/comms", label: "Comms", icon: MessageSquare },
-    { href: "/memory", label: "Memory", icon: Brain },
-    { href: "/hub", label: "Google Hub", icon: Globe },
-  ];
-
   return (
-    <header className="sticky top-0 z-40 border-b border-[#ff3046]/20 bg-[#040409]/85 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
-        <Link href="/" className="flex items-center gap-2.5 group">
+    <header className="sticky top-0 z-40 border-b border-[#ff3046]/20 bg-[#040409]/90 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
+        <Link href="/" className="flex items-center gap-2.5 group shrink-0">
           <span className="relative flex h-8 w-8 items-center justify-center rounded-full border border-[#ff3046]/60 bg-[#ff3046]/15 shadow-[0_0_16px_rgba(255,48,70,0.45)]">
             <span className="h-3 w-3 rounded-full bg-[#ff3046] shadow-[0_0_10px_#ff3046]" />
             <span className="absolute inset-0 rounded-full border border-[#00e5ff]/40 animate-ultron-spin" />
@@ -77,14 +83,19 @@ export function UltronNav(props: {
           </div>
         </Link>
 
-        <nav className="flex items-center gap-1 rounded-full border border-white/10 bg-black/60 p-1">
-          {navItems.map((item) => {
-            const active = pathname === item.href;
-            const Icon = item.icon;
+        {/* Persistent Desktop Navigation */}
+        <nav
+          aria-label="Primary Navigation"
+          className="hidden md:flex items-center gap-1 rounded-full border border-white/10 bg-black/60 p-1"
+        >
+          {ULTRON_NAV_ITEMS.map((item) => {
+            const active = isNavItemActive(pathname, item.href);
+            const Icon = NAV_ICONS[item.href] || Cpu;
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={active ? "page" : undefined}
                 className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-all ${
                   active
                     ? "bg-[#ff3046]/20 text-white border border-[#ff3046]/50 shadow-[0_0_12px_rgba(255,48,70,0.3)]"
@@ -92,7 +103,7 @@ export function UltronNav(props: {
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{item.label}</span>
+                <span>{item.label}</span>
               </Link>
             );
           })}
@@ -105,7 +116,7 @@ export function UltronNav(props: {
               onClick={props.onToggleMute}
               title={
                 props.muted
-                  ? "Text-Only Mode (ElevenLabs muted)"
+                  ? "Text-Only Mode (Muted)"
                   : "Voice Output Active (Click to mute)"
               }
               className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-mono transition-all cursor-pointer ${
@@ -119,7 +130,7 @@ export function UltronNav(props: {
               ) : (
                 <Volume2 className="h-3.5 w-3.5" />
               )}
-              <span className="hidden md:inline">
+              <span className="hidden lg:inline">
                 {props.muted ? "TEXT ONLY" : "VOICE ON"}
               </span>
             </button>
@@ -167,8 +178,59 @@ export function UltronNav(props: {
             <Lock className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">LOCK</span>
           </button>
+
+          {/* Responsive Mobile Menu Toggle */}
+          <button
+            type="button"
+            aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="ultron-mobile-nav"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            className="flex md:hidden items-center justify-center rounded-full border border-white/15 bg-black/60 p-2 text-zinc-200 hover:text-white cursor-pointer"
+          >
+            {mobileMenuOpen ? (
+              <X className="h-4 w-4" />
+            ) : (
+              <Menu className="h-4 w-4" />
+            )}
+          </button>
         </div>
       </div>
+
+      {/* Responsive Mobile Navigation Drawer */}
+      {mobileMenuOpen && (
+        <nav
+          id="ultron-mobile-nav"
+          aria-label="Mobile Navigation"
+          className="md:hidden border-t border-white/10 bg-[#05050b]/95 px-3 py-3 space-y-1.5"
+        >
+          {ULTRON_NAV_ITEMS.map((item) => {
+            const active = isNavItemActive(pathname, item.href);
+            const Icon = NAV_ICONS[item.href] || Cpu;
+            return (
+              <Link
+                key={`mob-${item.href}`}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-all ${
+                  active
+                    ? "bg-[#ff3046]/20 text-white border border-[#ff3046]/50"
+                    : "text-zinc-300 hover:text-white hover:bg-white/5 border border-transparent"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 text-[#00e5ff]" />
+                  <span>{item.label}</span>
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400">
+                  {item.description}
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
     </header>
   );
 }

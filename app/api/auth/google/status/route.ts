@@ -3,6 +3,7 @@ import { getGoogleOAuthConfig } from "@/lib/env";
 import {
   GOOGLE_CALENDAR_WRITE_SCOPE,
   GOOGLE_GMAIL_SCOPES,
+  YOUTUBE_UPLOAD_SCOPE,
   getValidGoogleAccessToken,
 } from "@/lib/server/google-oauth";
 
@@ -21,5 +22,6 @@ export async function GET() {
     scopes,
     hasCalendarWrite: scopes.includes(GOOGLE_CALENDAR_WRITE_SCOPE),
     hasGmailAccess: GOOGLE_GMAIL_SCOPES.every((s) => scopes.includes(s)),
+    hasYouTubeUpload: scopes.includes(YOUTUBE_UPLOAD_SCOPE),
   });
 }

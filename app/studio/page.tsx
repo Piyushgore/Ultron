@@ -13,8 +13,10 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
+import { UltronNav } from "@/components/UltronNav";
 import { YouTubeProductionPanel } from "@/components/YouTubeProductionPanel";
 import { YouTubeStrategistPanel } from "@/components/YouTubeStrategistPanel";
+import type { GoogleStatus } from "@/lib/types";
 import type {
   YouTubeGroupSummary,
   YouTubeStudioIntelligenceReport,
@@ -173,6 +175,7 @@ export default function YouTubeStudioPage() {
   const [report, setReport] = useState<YouTubeStudioIntelligenceReport | null>(
     null
   );
+  const [googleStatus, setGoogleStatus] = useState<GoogleStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -199,6 +202,13 @@ export default function YouTubeStudioPage() {
 
   useEffect(() => {
     let cancelled = false;
+    fetch("/api/auth/google/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st) => {
+        if (!cancelled && st) setGoogleStatus(st as GoogleStatus);
+      })
+      .catch(() => {});
+
     fetch("/api/youtube-studio/intelligence", { cache: "no-store" })
       .then(async (res) => {
         const data = await res.json();
@@ -233,8 +243,10 @@ export default function YouTubeStudioPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-[#040408] text-zinc-100 px-4 py-6 sm:px-6">
-      <div className="mx-auto max-w-6xl space-y-6">
+    <div className="min-h-screen bg-[#040408] text-zinc-100 flex flex-col">
+      <UltronNav googleStatus={googleStatus} />
+      <main className="flex-1 px-4 py-6 sm:px-6">
+        <div className="mx-auto max-w-6xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
             <Link
@@ -529,7 +541,8 @@ export default function YouTubeStudioPage() {
             </section>
           </>
         )}
-      </div>
-    </main>
+        </div>
+      </main>
+    </div>
   );
 }

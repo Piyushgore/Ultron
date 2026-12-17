@@ -13,6 +13,7 @@ export async function GET(request: Request) {
   const includeWrite = url.searchParams.get("write") === "1";
   const includeGmail = url.searchParams.get("gmail") === "1";
   const includeYouTubeAnalytics = url.searchParams.get("analytics") === "1";
+  const includeYouTubeUpload = url.searchParams.get("upload") === "1";
   const nextPath = url.searchParams.get("next") || "/";
   const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//")
     ? nextPath
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
     includeCalendarWrite: includeWrite,
     includeGmail,
     includeYouTubeAnalytics,
+    includeYouTubeUpload,
+    incrementalOnly: includeYouTubeUpload,
   });
 
   if (!authUrl) {
@@ -37,7 +40,11 @@ export async function GET(request: Request) {
   const cookieStore = await cookies();
   cookieStore.set(
     GOOGLE_STATE_COOKIE,
-    encryptPayload({ nonce, next: safeNext }),
+    encryptPayload({
+      nonce,
+      next: safeNext,
+      purpose: includeYouTubeUpload ? "youtube_upload" : "primary",
+    }),
     {
       httpOnly: true,
       sameSite: "lax",

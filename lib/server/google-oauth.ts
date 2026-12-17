@@ -16,6 +16,9 @@ export const GOOGLE_CALENDAR_WRITE_SCOPE =
 export const YOUTUBE_ANALYTICS_SCOPE =
   "https://www.googleapis.com/auth/yt-analytics.readonly";
 
+export const YOUTUBE_UPLOAD_SCOPE =
+  "https://www.googleapis.com/auth/youtube.upload";
+
 export const GOOGLE_DRIVE_FILE_SCOPE =
   "https://www.googleapis.com/auth/drive.file";
 
@@ -53,12 +56,16 @@ export function buildGoogleAuthUrl(params: {
   includeCalendarWrite?: boolean;
   includeGmail?: boolean;
   includeYouTubeAnalytics?: boolean;
+  includeYouTubeUpload?: boolean;
+  incrementalOnly?: boolean;
 }): string | null {
   const { clientId } = getGoogleOAuthConfig();
   if (!clientId) {
     return null;
   }
-  const scopes = new Set<string>(GOOGLE_DEFAULT_SCOPES);
+  const scopes = new Set<string>(
+    params.incrementalOnly ? [] : GOOGLE_DEFAULT_SCOPES
+  );
   if (params.includeCalendarWrite) {
     scopes.add(GOOGLE_CALENDAR_WRITE_SCOPE);
   }
@@ -67,6 +74,12 @@ export function buildGoogleAuthUrl(params: {
   }
   if (params.includeYouTubeAnalytics) {
     scopes.add(YOUTUBE_ANALYTICS_SCOPE);
+  }
+  if (params.includeYouTubeUpload) {
+    scopes.add(YOUTUBE_UPLOAD_SCOPE);
+  }
+  if (scopes.size === 0) {
+    for (const s of GOOGLE_DEFAULT_SCOPES) scopes.add(s);
   }
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.searchParams.set("client_id", clientId);

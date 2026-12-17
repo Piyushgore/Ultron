@@ -59,6 +59,18 @@ interface CloudStatusView {
       verifiedAt: string;
     } | null;
   };
+  youtubePublishing?: {
+    status:
+      | "connected"
+      | "not_connected"
+      | "authorization_required"
+      | "authorization_failed";
+    hasUploadScope: boolean;
+    email: string | null;
+    authorizeUrl: string;
+    requiredScope: string;
+    message: string;
+  };
 }
 
 export function YouTubeProductionPanel() {
@@ -72,6 +84,12 @@ export function YouTubeProductionPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [uploadOAuthError] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return new URLSearchParams(window.location.search).get(
+      "youtube_upload_error"
+    );
+  });
 
   const refreshData = useCallback(async () => {
     try {
@@ -401,9 +419,9 @@ export function YouTubeProductionPanel() {
         </div>
       )}
 
-      {/* Cloud Worker & Google Drive Connection Status */}
+      {/* Cloud Worker, Google Drive & YouTube Publishing Status */}
       {cloudStatus && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
           <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
@@ -515,6 +533,60 @@ export function YouTubeProductionPanel() {
               )}
             </div>
           </div>
+
+          {/* YouTube Publishing OAuth Status */}
+          {cloudStatus.youtubePublishing && (
+            <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                  <Clapperboard className="h-3.5 w-3.5 text-[#ff3046]" />
+                  <span>YouTube Publishing OAuth</span>
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                    uploadOAuthError
+                      ? "border-rose-400/40 bg-rose-400/10 text-rose-300"
+                      : cloudStatus.youtubePublishing.status === "connected"
+                        ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                        : "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                  }`}
+                >
+                  {uploadOAuthError
+                    ? "Authorization Failed"
+                    : cloudStatus.youtubePublishing.status === "connected"
+                      ? "Connected"
+                      : cloudStatus.youtubePublishing.status === "not_connected"
+                        ? "Not Connected"
+                        : "Authorization Required"}
+                </span>
+              </div>
+
+              {cloudStatus.youtubePublishing.email && (
+                <div className="text-[11px] text-zinc-400">
+                  Account:{" "}
+                  <span className="text-zinc-200">
+                    {cloudStatus.youtubePublishing.email}
+                  </span>
+                </div>
+              )}
+
+              <p className="text-[11px] text-zinc-400">
+                {uploadOAuthError
+                  ? `OAuth error: ${uploadOAuthError}`
+                  : cloudStatus.youtubePublishing.message}
+              </p>
+
+              {(!cloudStatus.youtubePublishing.hasUploadScope ||
+                uploadOAuthError) && (
+                <a
+                  href={cloudStatus.youtubePublishing.authorizeUrl}
+                  className="inline-block rounded-lg border border-amber-400/40 bg-amber-400/15 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-400/25"
+                >
+                  Connect YouTube Publishing
+                </a>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -832,6 +904,13 @@ export function YouTubeProductionPanel() {
                       <YouTubePublishingReview
                         job={job}
                         busy={busy}
+                        youtubeUploadAuthorized={Boolean(
+                          cloudStatus?.youtubePublishing?.hasUploadScope
+                        )}
+                        youtubeAuthorizeUrl={
+                          cloudStatus?.youtubePublishing?.authorizeUrl ||
+                          "/api/auth/google?upload=1&next=/studio"
+                        }
                         onAction={postPublishingAction}
                       />
                     )}

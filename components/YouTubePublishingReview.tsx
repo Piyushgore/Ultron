@@ -10,9 +10,17 @@ import type {
 export function YouTubePublishingReview(props: {
   job: ProductionJob;
   busy: boolean;
+  youtubeUploadAuthorized?: boolean;
+  youtubeAuthorizeUrl?: string;
   onAction: (payload: Record<string, unknown>) => Promise<void>;
 }) {
-  const { job, busy, onAction } = props;
+  const {
+    job,
+    busy,
+    youtubeUploadAuthorized = false,
+    youtubeAuthorizeUrl = "/api/auth/google?upload=1&next=/studio",
+    onAction,
+  } = props;
   const pkg = job.metadataPackage;
 
   const [title, setTitle] = useState(pkg?.title || job.ideaTitle);
@@ -283,21 +291,31 @@ export function YouTubePublishingReview(props: {
 
           {(job.status === "APPROVED" || job.status === "PUBLISH_FAILED") &&
             job.publishing?.approvedMetadataVersion === pkg.version && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void onAction({
-                    action: "publish",
-                    jobId: job.id,
-                    metadataVersion: pkg.version,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-400/20 px-3 py-1.5 text-emerald-200 hover:bg-emerald-400/30 cursor-pointer disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>Publish to YouTube</span>
-              </button>
+              youtubeUploadAuthorized ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void onAction({
+                      action: "publish",
+                      jobId: job.id,
+                      metadataVersion: pkg.version,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-400/20 px-3 py-1.5 text-emerald-200 hover:bg-emerald-400/30 cursor-pointer disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Publish to YouTube</span>
+                </button>
+              ) : (
+                <a
+                  href={youtubeAuthorizeUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-400/15 px-3 py-1.5 text-amber-200 hover:bg-amber-400/25"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Connect YouTube Publishing</span>
+                </a>
+              )
             )}
         </div>
       )}

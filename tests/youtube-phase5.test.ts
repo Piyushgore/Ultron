@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  GOOGLE_DRIVE_FILE_SCOPE,
+  YOUTUBE_UPLOAD_SCOPE,
+  buildGoogleAuthUrl,
+} from "@/lib/server/google-oauth";
+import {
   selectOptimalLanguage,
   type LanguagePerformanceSample,
 } from "@/lib/server/youtube-studio/language";
@@ -19,6 +24,7 @@ import {
 } from "@/lib/server/youtube-studio/publishing/metadata";
 import {
   approveJobForPublishing,
+  getYouTubePublishingAuthStatus,
   publishApprovedJobToYouTube,
   updateJobMetadataPackage,
 } from "@/lib/server/youtube-studio/publishing/service";
@@ -312,9 +318,30 @@ test("Phase G: Approval, metadata version lock, duplicate prevention, and failur
       session: {
         accessToken: "yt-access-token",
         expiresAt: Date.now() + 60_000,
-        scopes: [],
+        scopes: [YOUTUBE_UPLOAD_SCOPE],
       },
     });
+
+    // Missing youtube.upload scope must block publishing even if approved
+    await assert.rejects(
+      () =>
+        publishApprovedJobToYouTube({
+          jobId: "prod-p5-1",
+          metadataVersion: 2,
+          deps: {
+            storeDeps,
+            getYouTubeAuth: async () => ({
+              accessToken: "yt-access-token",
+              session: {
+                accessToken: "yt-access-token",
+                expiresAt: Date.now() + 60_000,
+                scopes: ["https://www.googleapis.com/auth/youtube.readonly"],
+              },
+            }),
+          },
+        }),
+      /YOUTUBE_UPLOAD_AUTH_REQUIRED/
+    );
 
     await assert.rejects(
       () =>
@@ -375,4 +402,64 @@ test("Phase G: Approval, metadata version lock, duplicate prevention, and failur
     else process.env.ULTRON_STUDIO_ARTIFACTS_DIR = prevDir;
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+test("Task A: Incremental YouTube upload OAuth never includes drive.file and reports accurate status", async () => {
+  const prevClientId = process.env.GOOGLE_CLIENT_ID;
+  process.env.GOOGLE_CLIENT_ID = "primary-yt-client.apps.googleusercontent.com";
+  try {
+    const authUrl = buildGoogleAuthUrl({
+      baseUrl: "https://ultron.example.com",
+      state: "upload-nonce-1",
+      includeYouTubeUpload: true,
+      incrementalOnly: true,
+    });
+    assert.ok(authUrl);
+    const parsed = new URL(authUrl);
+    const scopes = (parsed.searchParams.get("scope") || "").split(" ");
+    assert.deepEqual(scopes, [YOUTUBE_UPLOAD_SCOPE]);
+    assert.ok(!scopes.includes(GOOGLE_DRIVE_FILE_SCOPE));
+    assert.equal(parsed.searchParams.get("include_granted_scopes"), "true");
+  } finally {
+    if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevClientId;
+  }
+
+  const disconnected = await getYouTubePublishingAuthStatus({
+    getYouTubeAuth: async () => ({ session: null, accessToken: null }),
+  });
+  assert.equal(disconnected.status, "not_connected");
+  assert.equal(disconnected.hasUploadScope, false);
+
+  const missingScope = await getYouTubePublishingAuthStatus({
+    getYouTubeAuth: async () => ({
+      accessToken: "tok",
+      session: {
+        accessToken: "tok",
+        expiresAt: Date.now() + 60_000,
+        scopes: ["https://www.googleapis.com/auth/youtube.readonly"],
+        email: "creator@example.com",
+      },
+    }),
+  });
+  assert.equal(missingScope.status, "authorization_required");
+  assert.equal(missingScope.hasUploadScope, false);
+  assert.equal(missingScope.email, "creator@example.com");
+
+  const connected = await getYouTubePublishingAuthStatus({
+    getYouTubeAuth: async () => ({
+      accessToken: "tok",
+      session: {
+        accessToken: "tok",
+        expiresAt: Date.now() + 60_000,
+        scopes: [
+          "https://www.googleapis.com/auth/youtube.readonly",
+          YOUTUBE_UPLOAD_SCOPE,
+        ],
+        email: "creator@example.com",
+      },
+    }),
+  });
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.hasUploadScope, true);
 });

@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 import { getBaseUrl } from "@/lib/env";
 import { decryptPayload } from "@/lib/server/crypto";
 import {
+  GOOGLE_DRIVE_FILE_SCOPE,
   GOOGLE_STATE_COOKIE,
+  YOUTUBE_UPLOAD_SCOPE,
   exchangeCodeForTokens,
   fetchGoogleUserProfile,
   getGoogleRedirectUri,
@@ -23,19 +25,25 @@ export async function GET(request: Request) {
   cookieStore.delete(GOOGLE_STATE_COOKIE);
 
   const parsedState = stateCookie
-    ? decryptPayload<{ nonce: string; next: string }>(stateCookie)
+    ? decryptPayload<{ nonce: string; next: string; purpose?: string }>(stateCookie)
     : null;
-  const safeNext = parsedState?.next?.startsWith("/") ? parsedState.next : "/";
+  const safeNext =
+    parsedState?.next?.startsWith("/") && !parsedState.next.startsWith("//")
+      ? parsedState.next
+      : "/";
+  const isUploadFlow = parsedState?.purpose === "youtube_upload";
 
   if (oauthError) {
+    const errParam = isUploadFlow ? "youtube_upload_error" : "google_error";
     return NextResponse.redirect(
-      `${baseUrl}${safeNext}?google_error=${encodeURIComponent(oauthError)}`
+      `${baseUrl}${safeNext}?${errParam}=${encodeURIComponent(oauthError)}`
     );
   }
 
   if (!code || !state || !parsedState || parsedState.nonce !== state) {
+    const errParam = isUploadFlow ? "youtube_upload_error" : "google_error";
     return NextResponse.redirect(
-      `${baseUrl}${safeNext}?google_error=invalid_oauth_state`
+      `${baseUrl}${safeNext}?${errParam}=invalid_oauth_state`
     );
   }
 
@@ -45,25 +53,38 @@ export async function GET(request: Request) {
     const profile = await fetchGoogleUserProfile(tokens.access_token);
     const existingSession = await getGoogleSession();
 
-    const scopes = tokens.scope
-      ? tokens.scope.split(" ")
-      : existingSession?.scopes || [];
+    const returnedScopes = tokens.scope ? tokens.scope.split(" ") : [];
+    const mergedScopes = Array.from(
+      new Set([...(existingSession?.scopes || []), ...returnedScopes])
+    ).filter((s) => s !== GOOGLE_DRIVE_FILE_SCOPE);
 
     await saveGoogleSessionCookie({
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || existingSession?.refreshToken,
       expiresAt: Date.now() + Number(tokens.expires_in || 3600) * 1000,
-      scopes,
+      scopes: mergedScopes,
       email: profile.email || existingSession?.email,
       name: profile.name || existingSession?.name,
       picture: profile.picture || existingSession?.picture,
     });
 
+    if (isUploadFlow) {
+      if (!mergedScopes.includes(YOUTUBE_UPLOAD_SCOPE)) {
+        return NextResponse.redirect(
+          `${baseUrl}${safeNext}?youtube_upload_error=upload_scope_not_granted`
+        );
+      }
+      return NextResponse.redirect(
+        `${baseUrl}${safeNext}?youtube_upload_connected=1`
+      );
+    }
+
     return NextResponse.redirect(`${baseUrl}${safeNext}?google_connected=1`);
   } catch (error) {
     const msg = error instanceof Error ? error.message : "oauth_failed";
+    const errParam = isUploadFlow ? "youtube_upload_error" : "google_error";
     return NextResponse.redirect(
-      `${baseUrl}${safeNext}?google_error=${encodeURIComponent(msg)}`
+      `${baseUrl}${safeNext}?${errParam}=${encodeURIComponent(msg)}`
     );
   }
 }

@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { promises as fs } from "node:fs";
-import { getValidGoogleAccessToken } from "@/lib/server/google-oauth";
+import {
+  YOUTUBE_UPLOAD_SCOPE,
+  getValidGoogleAccessToken,
+} from "@/lib/server/google-oauth";
 import { fetchDriveFileResponse } from "../cloud/drive";
 import { getValidDriveAccessToken } from "../cloud/drive-oauth";
 import { resolveSafeArtifactPath } from "../production/storage";
@@ -24,6 +27,61 @@ export interface PublishingServiceDeps {
   getDriveAuth?: typeof getValidDriveAccessToken;
   fetchFn?: typeof fetch;
   now?: () => Date;
+}
+
+export interface YouTubePublishingAuthStatus {
+  status:
+    | "connected"
+    | "not_connected"
+    | "authorization_required"
+    | "authorization_failed";
+  hasUploadScope: boolean;
+  email: string | null;
+  authorizeUrl: string;
+  requiredScope: string;
+  message: string;
+}
+
+export async function getYouTubePublishingAuthStatus(
+  deps: Pick<PublishingServiceDeps, "getYouTubeAuth"> = {}
+): Promise<YouTubePublishingAuthStatus> {
+  const { session, accessToken } = await (
+    deps.getYouTubeAuth ?? getValidGoogleAccessToken
+  )();
+  const authorizeUrl = "/api/auth/google?upload=1&next=/studio";
+
+  if (!session || !accessToken) {
+    return {
+      status: "not_connected",
+      hasUploadScope: false,
+      email: session?.email || null,
+      authorizeUrl,
+      requiredScope: YOUTUBE_UPLOAD_SCOPE,
+      message: "Connect your Google account and grant YouTube upload permission.",
+    };
+  }
+
+  const hasUploadScope = session.scopes.includes(YOUTUBE_UPLOAD_SCOPE);
+  if (!hasUploadScope) {
+    return {
+      status: "authorization_required",
+      hasUploadScope: false,
+      email: session.email || null,
+      authorizeUrl,
+      requiredScope: YOUTUBE_UPLOAD_SCOPE,
+      message:
+        "Google account connected, but youtube.upload permission is required before publishing.",
+    };
+  }
+
+  return {
+    status: "connected",
+    hasUploadScope: true,
+    email: session.email || null,
+    authorizeUrl,
+    requiredScope: YOUTUBE_UPLOAD_SCOPE,
+    message: "YouTube publishing authorization verified.",
+  };
 }
 
 const PUBLISHABLE_REVIEW_STATES = new Set<ProductionJob["status"]>([
@@ -231,11 +289,18 @@ export async function publishApprovedJobToYouTube(params: {
     throw new Error(validation.errors.join(" "));
   }
 
-  const { accessToken } = await (
+  const { session, accessToken } = await (
     deps.getYouTubeAuth ?? getValidGoogleAccessToken
   )();
-  if (!accessToken) {
-    throw new Error("Primary Google/YouTube account is not connected.");
+  if (!session || !accessToken) {
+    throw new Error(
+      "YOUTUBE_UPLOAD_AUTH_REQUIRED: Primary Google/YouTube account is not connected. Authorize at /api/auth/google?upload=1&next=/studio."
+    );
+  }
+  if (!session.scopes.includes(YOUTUBE_UPLOAD_SCOPE)) {
+    throw new Error(
+      "YOUTUBE_UPLOAD_AUTH_REQUIRED: YouTube publishing permission (youtube.upload) is missing. Click Connect YouTube Publishing (/api/auth/google?upload=1&next=/studio) first."
+    );
   }
 
   // Preserve exact approved privacy status — NEVER silently change public to private/unlisted

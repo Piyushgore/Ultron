@@ -12,6 +12,7 @@ import {
   updateProductionJobScript,
 } from "@/lib/server/youtube-studio/production/service";
 import { listProductionJobs } from "@/lib/server/youtube-studio/production/store";
+import { getYouTubePublishingAuthStatus } from "@/lib/server/youtube-studio/publishing/service";
 import type {
   ProductionScript,
   RenderPresetId,
@@ -24,9 +25,10 @@ export async function GET() {
       onRunLocal: () => {},
     });
     const providerAvailability = activeProvider.isConfigured();
-    const [jobs, driveStatus] = await Promise.all([
+    const [jobs, driveStatus, youtubePublishing] = await Promise.all([
       reconcileStaleCloudJobs({ provider: cloudProvider }),
       getDriveConnectionStatus(),
+      getYouTubePublishingAuthStatus(),
     ]);
 
     return NextResponse.json(
@@ -37,6 +39,7 @@ export async function GET() {
           configured: providerAvailability.available,
           reason: providerAvailability.reason || null,
           drive: driveStatus,
+          youtubePublishing,
         },
       },
       {
