@@ -53,6 +53,9 @@ export function validateProductionScript(
       visualDescription: String(
         sc.visualDescription || "Procedural 3D visual scene."
       ).trim(),
+      visualPurpose: sc.visualPurpose ? String(sc.visualPurpose).trim() : undefined,
+      onScreenText: sc.onScreenText ? String(sc.onScreenText).trim() : undefined,
+      animationTemplate: sc.animationTemplate,
       lightingDirection: String(
         sc.lightingDirection || "Clean dark studio lighting."
       ).trim(),
@@ -60,6 +63,7 @@ export function validateProductionScript(
         sc.animationDirection || "Smooth camera motion."
       ).trim(),
       sfxRequirement: String(sc.sfxRequirement || "None").trim(),
+      sfxCue: sc.sfxCue,
       assetType,
       visualAssetRef: sc.visualAssetRef,
       audioAssetRef: sc.audioAssetRef,

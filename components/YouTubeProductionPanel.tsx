@@ -3,17 +3,23 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   Clapperboard,
   Cloud,
   Download,
+  ExternalLink,
   FolderCheck,
+  Globe2,
   HardDrive,
   Loader2,
+  Music2,
   Play,
   RotateCcw,
   Square,
 } from "lucide-react";
+import { YouTubePublishingReview } from "@/components/YouTubePublishingReview";
+import type { StudioNotification } from "@/lib/server/youtube-studio/notifications";
 import type {
   ContentIdea,
   ContentPlanState,
@@ -58,6 +64,7 @@ interface CloudStatusView {
 export function YouTubeProductionPanel() {
   const [approvedIdeas, setApprovedIdeas] = useState<ContentIdea[]>([]);
   const [jobs, setJobs] = useState<ProductionJob[]>([]);
+  const [notifications, setNotifications] = useState<StudioNotification[]>([]);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusView | null>(null);
   const [presetByIdea, setPresetByIdea] = useState<Record<string, RenderPresetId>>(
     {}
@@ -68,10 +75,17 @@ export function YouTubeProductionPanel() {
 
   const refreshData = useCallback(async () => {
     try {
-      const [stratRes, prodRes] = await Promise.all([
+      const [stratRes, prodRes, notifRes] = await Promise.all([
         fetch("/api/youtube-studio/strategy", { cache: "no-store" }),
         fetch("/api/youtube-studio/production", { cache: "no-store" }),
+        fetch("/api/youtube-studio/notifications", { cache: "no-store" }),
       ]);
+      if (notifRes.ok) {
+        const notifData = (await notifRes.json()) as {
+          notifications?: StudioNotification[];
+        };
+        setNotifications(notifData.notifications || []);
+      }
       if (stratRes.ok) {
         const strat = (await stratRes.json()) as ContentPlanState;
         setApprovedIdeas(
@@ -102,9 +116,15 @@ export function YouTubeProductionPanel() {
       fetch("/api/youtube-studio/production", { cache: "no-store" }).then((r) =>
         r.ok ? r.json() : null
       ),
+      fetch("/api/youtube-studio/notifications", { cache: "no-store" }).then(
+        (r) => (r.ok ? r.json() : null)
+      ),
     ])
-      .then(([strat, prod]) => {
+      .then(([strat, prod, notif]) => {
         if (cancelled) return;
+        if (notif?.notifications) {
+          setNotifications(notif.notifications as StudioNotification[]);
+        }
         if (strat?.ideas) {
           setApprovedIdeas(
             (strat.ideas as ContentIdea[]).filter(
@@ -134,6 +154,47 @@ export function YouTubeProductionPanel() {
     }, 2500);
   return () => clearInterval(timer);
   }, [hasActiveJob, refreshData]);
+
+  const postPublishingAction = async (payload: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/publishing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Publishing action failed.");
+      }
+      if (Array.isArray(data.jobs)) {
+        setJobs(data.jobs as ProductionJob[]);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Publishing action failed."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const acknowledgeNotification = async (id: string) => {
+    try {
+      const res = await fetch("/api/youtube-studio/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "acknowledge", id }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setNotifications(data.notifications || []);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const postAction = async (payload: Record<string, unknown>) => {
     setBusy(true);
@@ -298,6 +359,45 @@ export function YouTubeProductionPanel() {
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
           {error}
+        </div>
+      )}
+
+      {/* Persistent Completion Notifications */}
+      {notifications.some((n) => n.status === "review_required") && (
+        <div className="rounded-xl border border-emerald-400/35 bg-emerald-400/10 p-3 space-y-2 text-xs">
+          <div className="font-semibold text-emerald-200 flex items-center gap-1.5">
+            <Bell className="h-3.5 w-3.5" />
+            <span>Completed Videos Awaiting Review</span>
+          </div>
+          {notifications
+            .filter((n) => n.status === "review_required")
+            .map((n) => (
+              <div
+                key={n.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/40 px-2.5 py-1.5"
+              >
+                <div className="text-zinc-200">
+                  <span className="font-semibold">{n.videoTitle}</span> —{" "}
+                  <span className="text-zinc-400">{n.summary}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedJobId(n.jobId)}
+                    className="rounded border border-[#00e5ff]/40 bg-[#00e5ff]/15 px-2 py-0.5 text-[10px] text-[#00e5ff] cursor-pointer"
+                  >
+                    Open Review
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void acknowledgeNotification(n.id)}
+                    className="rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-300 cursor-pointer"
+                  >
+                    Acknowledge
+                  </button>
+                </div>
+              </div>
+            ))}
         </div>
       )}
 
@@ -523,14 +623,33 @@ export function YouTubeProductionPanel() {
                       )}
                       <span>{job.ideaTitle}</span>
                     </div>
-                    <div className="text-[11px] text-zinc-400 mt-0.5">
-                      {job.status} ({job.progressPct}%) &bull; {job.currentStageLabel}
-                      {job.workerMode && ` • ${job.workerMode}`}
-                      {job.attemptNumber && ` • Attempt #${job.attemptNumber}`}
-                      {job.githubRunId && ` • Run ${job.githubRunId}`}
-                      {job.narrationProviderUsed &&
-                        ` • Voice: ${job.narrationProviderUsed}`}
+                    <div className="text-[11px] text-zinc-400 mt-0.5 flex flex-wrap items-center gap-2">
+                      <span>
+                        {job.status} ({job.progressPct}%) &bull; {job.currentStageLabel}
+                        {job.workerMode && ` • ${job.workerMode}`}
+                        {job.attemptNumber && ` • Attempt #${job.attemptNumber}`}
+                        {job.githubRunId && ` • Run ${job.githubRunId}`}
+                        {job.narrationProviderUsed &&
+                          ` • Voice: ${job.narrationProviderUsed}`}
+                      </span>
+                      {job.narrationLanguage && (
+                        <span className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          <Globe2 className="h-3 w-3 text-[#00e5ff]" />
+                          <span>{job.narrationLanguage}</span>
+                        </span>
+                      )}
+                      {job.soundDesignPlan?.enabled && (
+                        <span className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          <Music2 className="h-3 w-3 text-amber-300" />
+                          <span>{job.soundDesignPlan.ambientBed}</span>
+                        </span>
+                      )}
                     </div>
+                    {job.languageSelectionReason && (
+                      <div className="text-[10px] text-zinc-500 mt-0.5">
+                        Language rationale: {job.languageSelectionReason}
+                      </div>
+                    )}
                     {job.lastHeartbeatAt && (
                       <div className="text-[10px] text-zinc-500 mt-0.5">
                         Last Heartbeat:{" "}
@@ -656,6 +775,9 @@ export function YouTubeProductionPanel() {
                             }
                           >
                             {job.qualityReport.overallPassed ? "PASSED" : "FAILED"}
+                            {typeof job.qualityReport.qualityScore === "number"
+                              ? ` (${job.qualityReport.qualityScore}/100)`
+                              : ""}
                           </span>
                         </div>
                         {job.qualityReport.checks.map((chk) => (
@@ -699,6 +821,20 @@ export function YouTubeProductionPanel() {
                         ))}
                       </div>
                     )}
+
+                    {/* Review, Metadata Editor & Publishing Console */}
+                    {(job.status === "READY_FOR_REVIEW" ||
+                      job.status === "AWAITING_PUBLISH_APPROVAL" ||
+                      job.status === "APPROVED" ||
+                      job.status === "UPLOADING_TO_YOUTUBE" ||
+                      job.status === "PUBLISHED" ||
+                      job.status === "PUBLISH_FAILED") && (
+                      <YouTubePublishingReview
+                        job={job}
+                        busy={busy}
+                        onAction={postPublishingAction}
+                      />
+                    )}
                   </div>
                 )}
               </div>
@@ -706,6 +842,38 @@ export function YouTubeProductionPanel() {
           })
         )}
       </div>
+
+      {/* Published Video History */}
+      {jobs.some((j) => j.status === "PUBLISHED" && j.publishing?.youtubeUrl) && (
+        <div className="space-y-2 border-t border-white/10 pt-3">
+          <div className="text-[11px] uppercase text-zinc-400">
+            Published Video History
+          </div>
+          <div className="space-y-1.5">
+            {jobs
+              .filter((j) => j.status === "PUBLISHED" && j.publishing?.youtubeUrl)
+              .map((j) => (
+                <div
+                  key={`pub-${j.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400/25 bg-emerald-400/5 px-3 py-2 text-xs"
+                >
+                  <span className="text-zinc-200 font-semibold">
+                    {j.publishing?.approvedMetadataSnapshot?.title || j.ideaTitle}
+                  </span>
+                  <a
+                    href={j.publishing!.youtubeUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[#00e5ff] underline text-[11px]"
+                  >
+                    <span>{j.publishing!.youtubeUrl}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

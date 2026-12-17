@@ -6,6 +6,8 @@ import {
   GitHubActionsProductionWorkerProvider,
   selectProductionWorkerProvider,
 } from "../cloud/worker-provider";
+import { notifyJobReadyForReview } from "../notifications";
+import { generateYouTubeMetadataPackage } from "../publishing/metadata";
 import { readPersistedStrategy } from "../strategy/store";
 import type { ContentIdea } from "../strategy/types";
 import {
@@ -127,7 +129,7 @@ export async function runProductionPipeline(
         currentStageLabel: "Grounding topic & brief requirements",
         error: undefined,
       });
-      const { script, researchSummary } =
+      const { script, researchSummary, languageStrategy, soundDesignPlan } =
         await generateOriginalProductionScript(idea, deps.scriptDeps);
       job = await persistStage({
         status: "SCRIPTING",
@@ -135,6 +137,13 @@ export async function runProductionPipeline(
         currentStageLabel: "Generating original script",
         researchSummary,
         script,
+        narrationLanguage: languageStrategy.narrationLanguage,
+        subtitleLanguage: languageStrategy.subtitleLanguage,
+        onScreenTextLanguage: languageStrategy.onScreenTextLanguage,
+        titleLanguage: languageStrategy.titleLanguage,
+        descriptionLanguage: languageStrategy.descriptionLanguage,
+        languageSelectionReason: languageStrategy.languageSelectionReason,
+        soundDesignPlan,
       });
     }
 
@@ -240,14 +249,21 @@ export async function runProductionPipeline(
       });
     }
 
-    return await persistStage({
+    const completedAt = nowFn().toISOString();
+    const readyJob = await persistStage({
       status: "READY_FOR_REVIEW",
       progressPct: 100,
       currentStageLabel: "Draft verified and ready for review",
       qualityReport,
-      completedAt: nowFn().toISOString(),
+      completedAt,
       error: undefined,
     });
+    const metadataPackage =
+      readyJob.metadataPackage ??
+      generateYouTubeMetadataPackage({ job: readyJob, now: nowFn });
+    const finalJob = await persistStage({ metadataPackage });
+    await notifyJobReadyForReview({ job: finalJob }).catch(() => {});
+    return finalJob;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       return await persistStage({
@@ -302,6 +318,7 @@ export async function startProductionForIdea(
   const defaultPreset: RenderPresetId =
     params.preset ?? "preview_480p";
   const nowIso = nowFn().toISOString();
+  const langStrategy = idea.productionBrief.languageStrategy;
   const job: ProductionJob = {
     id: `prod-${crypto.randomUUID().slice(0, 8)}`,
     ideaId: idea.id,
@@ -314,6 +331,12 @@ export async function startProductionForIdea(
     currentStageLabel: "Queued for local production",
     retryCount: 0,
     maxRetries: 2,
+    narrationLanguage: langStrategy?.narrationLanguage,
+    subtitleLanguage: langStrategy?.subtitleLanguage,
+    onScreenTextLanguage: langStrategy?.onScreenTextLanguage,
+    titleLanguage: langStrategy?.titleLanguage,
+    descriptionLanguage: langStrategy?.descriptionLanguage,
+    languageSelectionReason: langStrategy?.languageSelectionReason,
     createdAt: nowIso,
     updatedAt: nowIso,
   };

@@ -2,6 +2,8 @@ import {
   GOOGLE_DRIVE_FILE_SCOPE,
   getValidDriveAccessToken,
 } from "./drive-oauth";
+import { notifyJobReadyForReview } from "../notifications";
+import { generateYouTubeMetadataPackage } from "../publishing/metadata";
 import { readPersistedStrategy } from "../strategy/store";
 import type { ContentIdea } from "../strategy/types";
 import { generateOriginalProductionScript } from "../production/script-generator";
@@ -130,15 +132,46 @@ export async function prepareAndDispatchCloudJob(params: {
   // Generate script server-side on ULTRON so the public worker never needs AI API keys
   let script = params.job.script;
   let researchSummary = params.job.researchSummary;
+  let soundDesignPlan = params.job.soundDesignPlan;
+  let languageFields = {
+    narrationLanguage: params.job.narrationLanguage,
+    subtitleLanguage: params.job.subtitleLanguage,
+    onScreenTextLanguage: params.job.onScreenTextLanguage,
+    titleLanguage: params.job.titleLanguage,
+    descriptionLanguage: params.job.descriptionLanguage,
+    languageSelectionReason: params.job.languageSelectionReason,
+  };
   if (!script) {
     const generated = await generateOriginalProductionScript(idea);
     script = generated.script;
     researchSummary = generated.researchSummary;
+    soundDesignPlan = soundDesignPlan ?? generated.soundDesignPlan;
+    languageFields = {
+      narrationLanguage:
+        languageFields.narrationLanguage ??
+        generated.languageStrategy.narrationLanguage,
+      subtitleLanguage:
+        languageFields.subtitleLanguage ??
+        generated.languageStrategy.subtitleLanguage,
+      onScreenTextLanguage:
+        languageFields.onScreenTextLanguage ??
+        generated.languageStrategy.onScreenTextLanguage,
+      titleLanguage:
+        languageFields.titleLanguage ?? generated.languageStrategy.titleLanguage,
+      descriptionLanguage:
+        languageFields.descriptionLanguage ??
+        generated.languageStrategy.descriptionLanguage,
+      languageSelectionReason:
+        languageFields.languageSelectionReason ??
+        generated.languageStrategy.languageSelectionReason,
+    };
   }
 
   const nowIso = new Date().toISOString();
   const preparedJob: ProductionJob = {
     ...params.job,
+    ...languageFields,
+    soundDesignPlan,
     workerMode: "github_actions",
     attemptNumber: (params.job.attemptNumber ?? params.job.retryCount) + 1,
     script,
@@ -247,6 +280,12 @@ export async function claimCloudProductionJob(params: {
       preset: claimed.preset,
       presetSpec,
       script: claimed.script,
+      soundDesignPlan: claimed.soundDesignPlan || null,
+      languageStrategy: {
+        narrationLanguage: claimed.narrationLanguage || "english",
+        subtitleLanguage: claimed.subtitleLanguage || "english",
+        onScreenTextLanguage: claimed.onScreenTextLanguage || "english",
+      },
       attemptNumber: claimed.attemptNumber ?? 1,
     },
     driveConfig: driveConfig
@@ -341,7 +380,7 @@ export async function completeCloudJob(params: {
   }
 
   const nowIso = new Date().toISOString();
-  const next: ProductionJob = {
+  const baseNext: ProductionJob = {
     ...job,
     status: "READY_FOR_REVIEW",
     progressPct: 100,
@@ -359,8 +398,14 @@ export async function completeCloudJob(params: {
     updatedAt: nowIso,
     error: undefined,
   };
+  const next: ProductionJob = {
+    ...baseNext,
+    metadataPackage:
+      job.metadataPackage ?? generateYouTubeMetadataPackage({ job: baseNext }),
+  };
   await saveProductionJob(next, params.storeDeps);
   await syncManifestToDriveBestEffort(next, { storeDeps: params.storeDeps });
+  await notifyJobReadyForReview({ job: next }).catch(() => {});
   return next;
 }
 

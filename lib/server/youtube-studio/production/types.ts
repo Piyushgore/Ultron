@@ -1,3 +1,4 @@
+import type { ContentLanguage } from "../language";
 import type { StrategyFormatId } from "../strategy/types";
 
 export type ProductionJobStatus =
@@ -10,6 +11,11 @@ export type ProductionJobStatus =
   | "RENDERING"
   | "QUALITY_CHECK"
   | "READY_FOR_REVIEW"
+  | "AWAITING_PUBLISH_APPROVAL"
+  | "APPROVED"
+  | "UPLOADING_TO_YOUTUBE"
+  | "PUBLISHED"
+  | "PUBLISH_FAILED"
   | "FAILED"
   | "CANCELLED"
   | "PAUSED";
@@ -36,6 +42,42 @@ export type ProceduralAssetType =
   | "procedural_waveform"
   | "procedural_hud_card";
 
+export type AnimationTemplateId =
+  | "cinematic_3d_env"
+  | "animated_diagram"
+  | "moving_timeline"
+  | "particle_energy"
+  | "camera_parallax"
+  | "animated_stats"
+  | "scene_transition"
+  | "object_reveal"
+  | "story_sequence";
+
+export type SoundEffectType =
+  | "whoosh"
+  | "impact"
+  | "riser"
+  | "transition"
+  | "reveal"
+  | "chime"
+  | "none";
+
+export interface SoundDesignSceneCue {
+  sceneIndex: number;
+  effectType: SoundEffectType;
+  timing: "start" | "mid" | "end";
+  optional: boolean;
+}
+
+export interface SoundDesignPlan {
+  enabled: boolean;
+  ambientBed: "dark_cyber_pad" | "warm_documentary_pad" | "none";
+  musicStyle: string;
+  duckingDb: number;
+  normalizeLufs: number;
+  sceneCues: SoundDesignSceneCue[];
+}
+
 export interface ProductionScene {
   index: number;
   title: string;
@@ -48,9 +90,13 @@ export interface ProductionScene {
     | "pan_right"
     | "static_focus";
   visualDescription: string;
+  visualPurpose?: string;
+  onScreenText?: string;
+  animationTemplate?: AnimationTemplateId;
   lightingDirection: string;
   animationDirection: string;
   sfxRequirement: string;
+  sfxCue?: SoundEffectType;
   assetType: ProceduralAssetType;
   visualAssetRef?: string;
   audioAssetRef?: string;
@@ -74,6 +120,8 @@ export interface QualityCheckItem {
 
 export interface QualityReport {
   overallPassed: boolean;
+  qualityScore?: number; // 0-100
+  scoreReasons?: string[];
   checkedAt: string;
   durationSeconds: number | null;
   width: number | null;
@@ -82,9 +130,45 @@ export interface QualityReport {
   hasAudioStream: boolean;
   blackFrameDetected: boolean | null;
   clippingDetected: boolean | null;
+  unexpectedSilenceDetected?: boolean | null;
+  subtitleTimingValid?: boolean | null;
+  unicodeSubtitleValid?: boolean | null;
+  languageConsistent?: boolean | null;
   checks: QualityCheckItem[];
   warnings: string[];
   suggestedCorrections: string[];
+}
+
+export interface YouTubeMetadataPackage {
+  version: number;
+  title: string;
+  alternativeTitles: string[];
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  categoryId: string;
+  language: ContentLanguage;
+  defaultLanguage: string;
+  defaultAudioLanguage: string;
+  suggestedPlaylist: string | null;
+  suggestedPublishTimeIso: string | null;
+  publishTimeReason: string;
+  thumbnailRef: string | null;
+  thumbnailApproved: boolean;
+  updatedAt: string;
+}
+
+export interface PublishingRecord {
+  privacyStatus: "private" | "unlisted" | "public";
+  scheduledPublishAt?: string | null;
+  approvedAt?: string;
+  approvedMetadataVersion?: number;
+  uploadIdempotencyKey?: string;
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
+  publishedAt?: string;
+  approvedMetadataSnapshot?: YouTubeMetadataPackage;
+  lastError?: string;
 }
 
 export interface DriveArtifactRecord {
@@ -134,6 +218,16 @@ export interface ProductionJob {
   retryEligible?: boolean;
   driveManifestFileId?: string;
   driveArtifacts?: DriveArtifactRecord[];
+  // Phase 5 Multilingual, Sound Design, Metadata & Publishing
+  narrationLanguage?: ContentLanguage;
+  subtitleLanguage?: ContentLanguage;
+  onScreenTextLanguage?: ContentLanguage;
+  titleLanguage?: ContentLanguage;
+  descriptionLanguage?: ContentLanguage;
+  languageSelectionReason?: string;
+  soundDesignPlan?: SoundDesignPlan;
+  metadataPackage?: YouTubeMetadataPackage;
+  publishing?: PublishingRecord;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;

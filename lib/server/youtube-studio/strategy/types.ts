@@ -1,3 +1,5 @@
+import type { LanguageStrategy } from "../language";
+
 export type StrategyFormatId =
   | "3d_animated_short"
   | "cinematic_documentary"
@@ -53,6 +55,7 @@ export interface ProductionBrief {
   subtitleRequirements: string;
   assetRequirements: string[];
   qualityCriteria: string[];
+  languageStrategy?: LanguageStrategy;
 }
 
 export interface ContentIdea {

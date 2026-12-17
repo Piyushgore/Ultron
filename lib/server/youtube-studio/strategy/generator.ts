@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { selectOptimalLanguage, type LanguageStrategy } from "../language";
 import type { YouTubeStudioIntelligenceReport } from "../types";
 import { STRATEGY_FORMAT_META } from "./scoring";
 import type {
@@ -147,32 +148,34 @@ function buildProductionBrief(params: {
   durationSeconds: number;
   hookStyle: string;
   visualStyle: string;
+  languageStrategy: LanguageStrategy;
 }): ProductionBrief {
   const meta = STRATEGY_FORMAT_META[params.format];
   const isShort = meta.aspectRatio === "9:16";
   return {
     originalConcept: params.concept,
-    scriptRequirements: `${isShort ? "Tight 95-125 word" : "Structured multi-act"} original script on "${params.topic}". ${params.hookStyle} Zero copied competitor scripts or branding.`,
+    scriptRequirements: `${isShort ? "Tight 95-125 word" : "Structured multi-act"} original script on "${params.topic}" in ${params.languageStrategy.narrationLanguage}. ${params.hookStyle} Zero copied competitor scripts or branding.`,
     sceneShotPlanRequirements: `${isShort ? "6-10 rapid visual beats (3-5s each)" : "Structured chapters with visual resets every 60-90s"} matching narration pacing.`,
     visualStyleDirection: params.visualStyle,
     narrationRequirements:
-      "ULTRON mature, calm, authoritative voice (Kokoro am_michael at ~0.88 speed, deliberate sentence pauses).",
+      "ULTRON mature, calm, authoritative voice (Kokoro am_michael at ~0.88 speed, deliberate sentence pauses; Piper fallback).",
     targetAspectRatio: meta.aspectRatio,
     targetDurationSeconds: params.durationSeconds,
     subtitleRequirements: isShort
-      ? "High-contrast centered kinetic captions (2-4 words/line) safe from Shorts UI margins."
-      : "Clean lower-third synchronized captions with technical terms verified.",
+      ? "High-contrast centered kinetic Unicode captions (2-4 words/line) safe from Shorts UI margins."
+      : "Clean lower-third synchronized Unicode captions with technical terms verified.",
     assetRequirements: [
-      `Original ${params.format} visual assets for ${params.topic}`,
-      "Royalty-free or original ambient bed (ducked under narration)",
+      `Original ${params.format} procedural animation assets for ${params.topic}`,
+      "Original procedural ambient bed & cues (ducked under narration, -14 LUFS)",
       "Verified factual/technical notes for script accuracy",
     ],
     qualityCriteria: [
       "Original concept and assets only",
-      "Strong opening hook within first 5 seconds",
-      "Consistent narration audio loudness (-14 to -16 LUFS target)",
-      "Explicit operator approval required before Phase 3 production",
+      "Strong opening visual hook within first 5 seconds",
+      "Consistent narration audio loudness (-14 to -16 LUFS target, zero clipping)",
+      "Explicit operator approval required before Phase 3 production and before YouTube publishing",
     ],
+    languageStrategy: params.languageStrategy,
   };
 }
 
@@ -293,6 +296,12 @@ export function generateContentPlanIdeas(params: {
           durationSeconds: meta.defaultDurationSeconds,
           hookStyle: tpl.hookStyle,
           visualStyle: tpl.visualStyle,
+          languageStrategy: selectOptimalLanguage({
+            topic: topicOpp.topic,
+            format: formatScore.format,
+            report: params.report,
+            isExperiment,
+          }),
         }),
         createdAt: nowIso,
         updatedAt: nowIso,
