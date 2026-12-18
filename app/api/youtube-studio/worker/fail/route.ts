@@ -9,6 +9,7 @@ export async function POST(request: Request) {
     error?: string;
     failureCategory?: ProductionJob["failureCategory"];
     retryEligible?: boolean;
+    pauseJob?: boolean;
   }>(request);
   if (!auth.ok) return auth.response;
 
@@ -19,6 +20,7 @@ export async function POST(request: Request) {
       error: String(auth.body.error || "Cloud worker reported failure."),
       failureCategory: auth.body.failureCategory,
       retryEligible: auth.body.retryEligible,
+      pauseJob: Boolean(auth.body.pauseJob),
     });
     return NextResponse.json({ ok: true, status: failed.status }, { status: 200 });
   } catch (err) {

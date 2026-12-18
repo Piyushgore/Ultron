@@ -16,6 +16,7 @@ import {
 import { UltronNav } from "@/components/UltronNav";
 import { YouTubeProductionPanel } from "@/components/YouTubeProductionPanel";
 import { YouTubeStrategistPanel } from "@/components/YouTubeStrategistPanel";
+import { YouTubeStudioVoicePanel } from "@/components/YouTubeStudioVoicePanel";
 import type { GoogleStatus } from "@/lib/types";
 import type {
   YouTubeGroupSummary,
@@ -295,6 +296,7 @@ export default function YouTubeStudioPage() {
         )}
 
         <YouTubeStrategistPanel />
+        <YouTubeStudioVoicePanel />
         <YouTubeProductionPanel />
 
         {report && (

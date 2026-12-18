@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     currentStageLabel?: string;
     lastSuccessfulStage?: string;
     script?: ProductionScript;
-    narrationProviderUsed?: "kokoro_local" | "piper_local";
+    narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
   }>(request);
   if (!auth.ok) return auth.response;
 

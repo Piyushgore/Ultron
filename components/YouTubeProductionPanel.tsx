@@ -762,7 +762,9 @@ export function YouTubeProductionPanel() {
                         <span>Cancel</span>
                       </button>
                     )}
-                    {(job.status === "FAILED" || job.status === "CANCELLED") &&
+                    {(job.status === "FAILED" ||
+                      job.status === "CANCELLED" ||
+                      job.status === "PAUSED") &&
                       job.retryCount < job.maxRetries && (
                         <button
                           type="button"
@@ -855,6 +857,36 @@ export function YouTubeProductionPanel() {
                               <span>Download Subtitles (.srt)</span>
                             </a>
                           )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Storyboard & Scene Previews */}
+                    {job.script && job.script.scenes.length > 0 && (
+                      <div className="rounded-lg border border-white/10 bg-[#090910] p-3 text-[11px] space-y-2">
+                        <div className="font-semibold text-zinc-200">
+                          Storytelling Storyboard ({job.script.scenes.length} scenes)
+                        </div>
+                        <div className="space-y-1.5">
+                          {job.script.scenes.map((sc) => (
+                            <div
+                              key={sc.index}
+                              className="rounded border border-white/10 bg-black/40 p-2 space-y-0.5"
+                            >
+                              <div className="font-semibold text-zinc-100">
+                                Scene {sc.index}: {sc.title} ({sc.durationSeconds}s)
+                                {sc.environmentSetting && ` • ${sc.environmentSetting}`}
+                                {sc.characterAction && ` • ${sc.characterAction}`}
+                                {sc.cameraMovement && ` • ${sc.cameraMovement}`}
+                              </div>
+                              <div className="text-zinc-300">
+                                Narration: {sc.narrationText}
+                              </div>
+                              <div className="text-zinc-400">
+                                Subtitle: {sc.subtitleText}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     )}

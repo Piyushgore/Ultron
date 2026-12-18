@@ -505,7 +505,7 @@ test("Task 1 & 2: Approved idea auto-starts exactly one Shorts 9:16 30fps job an
   // First call creates 1 job; second call does not duplicate
   const first = await ensureProductionStartedForApprovedIdea(
     { ideaId: idea.id },
-    { storeDeps, getIdeaById: async () => idea }
+    { storeDeps, getIdeaById: async () => idea, onRunLocal: () => {} }
   );
   assert.ok(first.job);
   assert.equal(first.alreadyExisted, false);
@@ -514,7 +514,7 @@ test("Task 1 & 2: Approved idea auto-starts exactly one Shorts 9:16 30fps job an
 
   const second = await ensureProductionStartedForApprovedIdea(
     { ideaId: idea.id },
-    { storeDeps, getIdeaById: async () => idea }
+    { storeDeps, getIdeaById: async () => idea, onRunLocal: () => {} }
   );
   assert.equal(second.alreadyExisted, true);
   assert.equal(second.job?.id, first.job?.id);

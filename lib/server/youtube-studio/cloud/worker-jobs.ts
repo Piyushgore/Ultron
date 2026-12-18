@@ -306,7 +306,7 @@ export async function updateCloudJobProgress(params: {
   currentStageLabel: string;
   lastSuccessfulStage?: string;
   script?: ProductionScript;
-  narrationProviderUsed?: "kokoro_local" | "piper_local";
+  narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
   storeDeps?: ProductionStoreDeps;
 }): Promise<ProductionJob> {
   const job = await getProductionJob(params.jobId, params.storeDeps);
@@ -364,7 +364,7 @@ export async function completeCloudJob(params: {
   qualityReport: QualityReport;
   driveArtifacts: DriveArtifactRecord[];
   script?: ProductionScript;
-  narrationProviderUsed?: "kokoro_local" | "piper_local";
+  narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
   storeDeps?: ProductionStoreDeps;
 }): Promise<ProductionJob> {
   const job = await getProductionJob(params.jobId, params.storeDeps);
@@ -415,24 +415,28 @@ export async function failCloudJob(params: {
   error: string;
   failureCategory?: ProductionJob["failureCategory"];
   retryEligible?: boolean;
+  pauseJob?: boolean;
   storeDeps?: ProductionStoreDeps;
 }): Promise<ProductionJob> {
   const job = await getProductionJob(params.jobId, params.storeDeps);
   if (!job) throw new Error("Production job not found.");
   assertRunOwnership(job, params.claims);
-  if (job.status === "FAILED" || job.status === "CANCELLED") {
+  if (job.status === "FAILED" || job.status === "CANCELLED" || job.status === "PAUSED") {
     return job;
   }
 
   const nowIso = new Date().toISOString();
+  const nextStatus = params.pauseJob ? "PAUSED" : "FAILED";
   const next: ProductionJob = {
     ...job,
-    status: "FAILED",
-    currentStageLabel: "Cloud production failed",
+    status: nextStatus,
+    currentStageLabel: params.pauseJob
+      ? "Paused: ElevenLabs narration or quality requirement pending"
+      : "Cloud production failed",
     error: params.error.slice(0, 400),
     failureCategory: params.failureCategory ?? "render_error",
     retryEligible:
-      params.retryEligible ?? job.retryCount < job.maxRetries,
+      params.retryEligible ?? (params.pauseJob ? true : job.retryCount < job.maxRetries),
     lastHeartbeatAt: nowIso,
     updatedAt: nowIso,
   };

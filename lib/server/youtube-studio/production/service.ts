@@ -78,6 +78,7 @@ export interface ProductionServiceDeps {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   skipDiskCheck?: boolean;
+  onRunLocal?: (jobId: string) => void;
 }
 
 async function defaultGetIdeaById(ideaId: string): Promise<ContentIdea | null> {
@@ -324,8 +325,15 @@ export async function startProductionForIdea(
     );
   }
 
+  // Phase 6 portrait invariant: new Shorts always use 9:16 1080x1920 30 FPS
+  const aspectRatio: "9:16" | "16:9" =
+    idea.format === "3d_animated_short" ||
+    idea.productionBrief.targetAspectRatio === "9:16"
+      ? "9:16"
+      : idea.productionBrief.targetAspectRatio;
   const defaultPreset: RenderPresetId =
-    params.preset ?? "preview_480p";
+    params.preset ??
+    (aspectRatio === "9:16" ? "final_shorts_1080x1920" : "preview_480p");
   const nowIso = nowFn().toISOString();
   const langStrategy = idea.productionBrief.languageStrategy;
   const job: ProductionJob = {
@@ -333,7 +341,7 @@ export async function startProductionForIdea(
     ideaId: idea.id,
     ideaTitle: idea.title,
     format: idea.format,
-    aspectRatio: idea.productionBrief.targetAspectRatio,
+    aspectRatio,
     preset: defaultPreset,
     status: "QUEUED",
     progressPct: 5,
@@ -362,9 +370,11 @@ export async function startProductionForIdea(
   }
 
   const provider = selectProductionWorkerProvider({
-    onRunLocal: (id) => {
-      void runProductionPipeline(id, deps);
-    },
+    onRunLocal:
+      deps.onRunLocal ??
+      ((id) => {
+        void runProductionPipeline(id, deps);
+      }),
   });
 
   if (provider.mode === "github_actions") {
@@ -467,9 +477,11 @@ export async function retryProductionJob(
   }
 
   const provider = selectProductionWorkerProvider({
-    onRunLocal: (id) => {
-      void runProductionPipeline(id, deps);
-    },
+    onRunLocal:
+      deps.onRunLocal ??
+      ((id) => {
+        void runProductionPipeline(id, deps);
+      }),
   });
   if (provider.mode === "github_actions") {
     const cfg = provider.isConfigured();
@@ -523,7 +535,7 @@ export async function ensureProductionStartedForApprovedIdea(
     const job = await startProductionForIdea(
       {
         ideaId: params.ideaId,
-        preset: params.preset ?? "preview_480p",
+        preset: params.preset ?? "final_shorts_1080x1920",
       },
       deps
     );

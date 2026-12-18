@@ -56,6 +56,11 @@ export function validateProductionScript(
       visualPurpose: sc.visualPurpose ? String(sc.visualPurpose).trim() : undefined,
       onScreenText: sc.onScreenText ? String(sc.onScreenText).trim() : undefined,
       animationTemplate: sc.animationTemplate,
+      characterAction: sc.characterAction ? String(sc.characterAction).trim() : undefined,
+      characterExpression: sc.characterExpression ? String(sc.characterExpression).trim() : undefined,
+      environmentSetting: sc.environmentSetting ? String(sc.environmentSetting).trim() : undefined,
+      cameraMovement: sc.cameraMovement ? String(sc.cameraMovement).trim() : undefined,
+      continuityTag: sc.continuityTag ? String(sc.continuityTag).trim() : undefined,
       lightingDirection: String(
         sc.lightingDirection || "Clean dark studio lighting."
       ).trim(),

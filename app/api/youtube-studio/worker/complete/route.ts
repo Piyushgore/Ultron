@@ -15,7 +15,7 @@ export async function POST(request: Request) {
     qualityReport?: QualityReport;
     driveArtifacts?: DriveArtifactRecord[];
     script?: ProductionScript;
-    narrationProviderUsed?: "kokoro_local" | "piper_local";
+    narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
   }>(request);
   if (!auth.ok) return auth.response;
 

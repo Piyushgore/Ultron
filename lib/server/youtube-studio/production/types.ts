@@ -93,6 +93,11 @@ export interface ProductionScene {
   visualPurpose?: string;
   onScreenText?: string;
   animationTemplate?: AnimationTemplateId;
+  characterAction?: string;
+  characterExpression?: string;
+  environmentSetting?: string;
+  cameraMovement?: string;
+  continuityTag?: string;
   lightingDirection: string;
   animationDirection: string;
   sfxRequirement: string;
@@ -197,7 +202,7 @@ export interface ProductionJob {
   subtitleRef?: string;
   videoRef?: string;
   qualityReport?: QualityReport;
-  narrationProviderUsed?: "kokoro_local" | "piper_local";
+  narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
   // Cloud worker & Drive metadata (Phase 3 Web-First Cloud Upgrade)
   workerMode?: "local" | "github_actions";
   githubRunId?: number;
@@ -284,15 +289,20 @@ export function resolvePresetDimensions(
   aspectRatio: "9:16" | "16:9"
 ): RenderPresetSpec {
   const base = RENDER_PRESETS[presetId];
+  if (aspectRatio === "9:16") {
+    if (presetId === "preview_480p") {
+      return { ...base, width: 480, height: 854, fps: 30 };
+    }
+    if (presetId === "low_mem_720p") {
+      return { ...base, width: 720, height: 1280, fps: 30 };
+    }
+    return RENDER_PRESETS.final_shorts_1080x1920;
+  }
   if (presetId === "preview_480p") {
-    return aspectRatio === "9:16"
-      ? { ...base, width: 480, height: 854 }
-      : { ...base, width: 854, height: 480 };
+    return { ...base, width: 854, height: 480, fps: 30 };
   }
   if (presetId === "low_mem_720p") {
-    return aspectRatio === "9:16"
-      ? { ...base, width: 720, height: 1280 }
-      : { ...base, width: 1280, height: 720 };
+    return { ...base, width: 1280, height: 720, fps: 30 };
   }
-  return base;
+  return RENDER_PRESETS.final_landscape_1920x1080;
 }

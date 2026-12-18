@@ -35,12 +35,18 @@ export function generateYouTubeMetadataPackage(params: {
     .map((s) => `• ${s.title}`)
     .join("\n");
 
+  const elevenLabsAttribution =
+    job.narrationProviderUsed === "elevenlabs"
+      ? "Voice narration powered by ElevenLabs (Free-tier non-commercial use)."
+      : "";
+
   const description = [
     job.script?.hook || job.ideaTitle,
     "",
     sceneSummary ? `Sections:\n${sceneSummary}` : "",
     "",
     job.researchSummary ? `Context: ${job.researchSummary}` : "",
+    elevenLabsAttribution ? `\n${elevenLabsAttribution}` : "",
   ]
     .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
     .join("\n")

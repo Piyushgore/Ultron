@@ -1,0 +1,264 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Loader2, Mic, Sparkles, Volume2 } from "lucide-react";
+
+interface VoicePreview {
+  generatedVoiceId: string;
+  audioBase64: string;
+  mediaType: string;
+  durationSecs: number | null;
+}
+
+interface VoiceStatusResponse {
+  entitlement: {
+    available: boolean;
+    reason?: string;
+    tier?: string;
+    remainingCharacters?: number;
+  };
+  selectedVoice: {
+    voiceId: string;
+    voiceName: string;
+    modelId: string;
+    planTier: string;
+    estimatedCharsUsed: number;
+  } | null;
+  defaultDescription: string;
+  defaultSampleText: string;
+  licensingNotice: string;
+}
+
+export function YouTubeStudioVoicePanel() {
+  const [status, setStatus] = useState<VoiceStatusResponse | null>(null);
+  const [previews, setPreviews] = useState<VoicePreview[]>([]);
+  const [testAudioUrl, setTestAudioUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/youtube-studio/voice", { cache: "no-store" });
+      if (res.ok) {
+        setStatus((await res.json()) as VoiceStatusResponse);
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/youtube-studio/voice", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setStatus(data as VoiceStatusResponse);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleDesignPreviews = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "design_previews" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Voice Design failed.");
+      }
+      setPreviews(data.previews || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Voice Design failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectVoice = async (generatedVoiceId: string, index: number) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "select_voice",
+          generatedVoiceId,
+          voiceName: `ULTRON Hindi Narrator #${index + 1}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save narrator voice.");
+      }
+      if (data.status) setStatus(data.status as VoiceStatusResponse);
+      setPreviews([]);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to save narrator voice."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestPronunciation = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test_pronunciation" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Pronunciation test failed.");
+      }
+      setTestAudioUrl(`data:${data.contentType || "audio/mpeg"};base64,${data.audioBase64}`);
+      await loadStatus();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Pronunciation test failed."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rounded-2xl border border-[#00e5ff]/25 bg-[#07080f] p-4 font-mono space-y-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+        <div>
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Mic className="h-4 w-4 text-[#00e5ff]" />
+            <span>ELEVENLABS HINDI VIDEO NARRATOR (VIDEO ONLY)</span>
+          </h2>
+          <p className="text-[11px] text-zinc-400 mt-0.5">
+            Exclusive video narration via ElevenLabs Voice Design (`eleven_multilingual_v2`). Personal assistant voice remains unchanged.
+          </p>
+        </div>
+
+        <span
+          className={`rounded-full border px-2.5 py-0.5 text-[10px] ${
+            status?.entitlement.available
+              ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+              : "border-amber-400/40 bg-amber-400/10 text-amber-300"
+          }`}
+        >
+          {status?.entitlement.available
+            ? typeof status.entitlement.remainingCharacters === "number"
+              ? `Connected (${status.entitlement.remainingCharacters.toLocaleString()} chars left)`
+              : "Connected (Quota est. tracked)"
+            : status?.entitlement.reason || "Checking ElevenLabs..."}
+        </span>
+      </div>
+
+      {status?.licensingNotice && (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
+          {status.licensingNotice}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+          {error}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/40 p-3">
+        <div>
+          {status?.selectedVoice ? (
+            <div className="space-y-0.5">
+              <div className="text-emerald-300 font-semibold flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Selected: {status.selectedVoice.voiceName}</span>
+              </div>
+              <div className="text-[10px] text-zinc-400">
+                Voice ID: {status.selectedVoice.voiceId} &bull; Model:{" "}
+                {status.selectedVoice.modelId} &bull; Locally tracked chars:{" "}
+                {status.selectedVoice.estimatedCharsUsed.toLocaleString()}
+              </div>
+            </div>
+          ) : (
+            <div className="text-amber-200">
+              No Hindi narrator voice selected yet. Generate 3 Voice Design previews and select one.
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleDesignPreviews()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/15 px-3 py-1.5 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer disabled:opacity-40"
+          >
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>Design 3 Hindi Voice Previews</span>
+          </button>
+
+          {status?.selectedVoice && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleTestPronunciation()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] text-zinc-200 hover:bg-white/10 cursor-pointer disabled:opacity-40"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              <span>Test Hindi Pronunciation</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {testAudioUrl && (
+        <div className="rounded-lg border border-white/10 bg-black/50 p-2.5 flex items-center gap-3">
+          <span className="text-[11px] text-zinc-300">Pronunciation Test:</span>
+          <audio controls src={testAudioUrl} className="h-8 flex-1" />
+        </div>
+      )}
+
+      {previews.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {previews.map((p, idx) => (
+            <div
+              key={p.generatedVoiceId}
+              className="rounded-xl border border-white/15 bg-black/50 p-3 space-y-2"
+            >
+              <div className="font-semibold text-white">
+                Candidate #{idx + 1}
+              </div>
+              <audio
+                controls
+                src={`data:${p.mediaType};base64,${p.audioBase64}`}
+                className="w-full h-8"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSelectVoice(p.generatedVoiceId, idx)}
+                className="w-full rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-400/25 cursor-pointer disabled:opacity-40"
+              >
+                Select This Voice
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
