@@ -74,6 +74,18 @@ export function YouTubeStrategistPanel() {
         throw new Error(data.error || "Strategy update failed.");
       }
       setStrategy(data as ContentPlanState);
+      if (data.productionError) {
+        setStatusError(
+          `Idea approved, but production dispatch reported: ${String(data.productionError)}`
+        );
+      }
+      if (
+        payload.status === "approved" ||
+        data.productionJob ||
+        data.productionError
+      ) {
+        window.dispatchEvent(new CustomEvent("ultron:studio-refresh"));
+      }
     } catch (err) {
       setStatusError(
         err instanceof Error ? err.message : "Strategy update failed."

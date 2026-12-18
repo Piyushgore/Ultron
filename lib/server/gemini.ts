@@ -131,6 +131,7 @@ export async function generateUltronChatReply(params: {
   memories: MemoryItem[];
   calendarEvents?: CalendarEventItem[];
   recentComms?: CommsItem[];
+  studioContext?: string;
   capabilities?: UltronCapabilitySnapshot;
   taskRunner?: typeof routeStructuredTask;
 }): Promise<{
@@ -197,12 +198,16 @@ export async function generateUltronChatReply(params: {
 5. If Sir asks to place a phone call to someone and deliver a message (e.g. "call mom and tell her to make my tiffin"), populate callProposal with toName, toPhone (look up phone number from ACTIVE MEMORIES if stored, otherwise empty string ""), objective (clear instruction of what to tell/ask on the call), and language (DEFAULT to "Marathi" unless Sir explicitly requests Hindi, English, or another language); otherwise set callProposal to null.
 ${computerTaskInstruction}`;
 
+  const studioSection = params.studioContext
+    ? `\n\nYOUTUBE STUDIO PERSISTED STATE (TRUTHFUL FACTS ONLY — NEVER INVENT PROGRESS OR CONFUSE IDEA APPROVAL, PRODUCTION COMPLETION, PUBLISHING APPROVAL, AND YOUTUBE UPLOAD):\n${params.studioContext}`
+    : "";
+
   const useFastModel = !isComplexPrompt(params.message);
   const runner = params.taskRunner || routeStructuredTask;
 
   const result = await runner({
     taskName: "chat_reply",
-    prompt: params.message + calendarContext + commsContext,
+    prompt: params.message + calendarContext + commsContext + studioSection,
     systemInstruction,
     history: params.history,
     groqSchema: GROQ_CHAT_SCHEMA,

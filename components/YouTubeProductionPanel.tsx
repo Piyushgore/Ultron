@@ -151,7 +151,17 @@ export function YouTubeProductionPanel() {
           );
         }
         if (prod?.jobs) {
-          setJobs(prod.jobs as ProductionJob[]);
+          const loadedJobs = prod.jobs as ProductionJob[];
+          setJobs(loadedJobs);
+          const reviewable = loadedJobs.find(
+            (j) =>
+              j.status === "READY_FOR_REVIEW" ||
+              j.status === "AWAITING_PUBLISH_APPROVAL" ||
+              j.status === "PUBLISH_FAILED"
+          );
+          if (reviewable) {
+            setExpandedJobId((prev) => prev ?? reviewable.id);
+          }
         }
         if (prod?.cloudStatus) {
           setCloudStatus(prod.cloudStatus as CloudStatusView);
@@ -159,10 +169,15 @@ export function YouTubeProductionPanel() {
       })
       .catch(() => {});
 
-  return () => {
-      cancelled = true;
+    const onStudioRefresh = () => {
+      void refreshData();
     };
-  }, []);
+    window.addEventListener("ultron:studio-refresh", onStudioRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("ultron:studio-refresh", onStudioRefresh);
+    };
+  }, [refreshData]);
 
   const hasActiveJob = jobs.some((j) => ACTIVE_STATES.has(j.status));
   useEffect(() => {
@@ -697,6 +712,7 @@ export function YouTubeProductionPanel() {
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5 flex flex-wrap items-center gap-2">
                       <span>
+                        ID: {job.id} &bull; {job.format} ({job.aspectRatio}) &bull;{" "}
                         {job.status} ({job.progressPct}%) &bull; {job.currentStageLabel}
                         {job.workerMode && ` • ${job.workerMode}`}
                         {job.attemptNumber && ` • Attempt #${job.attemptNumber}`}
@@ -722,15 +738,14 @@ export function YouTubeProductionPanel() {
                         Language rationale: {job.languageSelectionReason}
                       </div>
                     )}
-                    {job.lastHeartbeatAt && (
-                      <div className="text-[10px] text-zinc-500 mt-0.5">
-                        Last Heartbeat:{" "}
-                        {new Date(job.lastHeartbeatAt).toLocaleString()}
-                        {job.driveArtifacts &&
-                          job.driveArtifacts.length > 0 &&
-                          ` • Drive Artifacts: ${job.driveArtifacts.length}`}
-                      </div>
-                    )}
+                    <div className="text-[10px] text-zinc-500 mt-0.5">
+                      Created: {new Date(job.createdAt).toLocaleString()}
+                      {job.lastHeartbeatAt &&
+                        ` • Last Heartbeat: ${new Date(job.lastHeartbeatAt).toLocaleString()}`}
+                      {job.driveArtifacts &&
+                        job.driveArtifacts.length > 0 &&
+                        ` • Drive Artifacts: ${job.driveArtifacts.length}`}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -768,9 +783,19 @@ export function YouTubeProductionPanel() {
                       onClick={() =>
                         setExpandedJobId(isExpanded ? null : job.id)
                       }
-                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-zinc-300 hover:text-white cursor-pointer"
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
+                        job.status === "READY_FOR_REVIEW" ||
+                        job.status === "AWAITING_PUBLISH_APPROVAL"
+                          ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-200 hover:bg-emerald-400/25"
+                          : "border-white/15 bg-white/5 text-zinc-300 hover:text-white"
+                      }`}
                     >
-                      {isExpanded ? "Hide Details" : "Inspect Draft"}
+                      {isExpanded
+                        ? "Hide Details"
+                        : job.status === "READY_FOR_REVIEW" ||
+                            job.status === "AWAITING_PUBLISH_APPROVAL"
+                          ? "Review & Approve for YouTube Publishing"
+                          : "Inspect Draft"}
                     </button>
                   </div>
                 </div>

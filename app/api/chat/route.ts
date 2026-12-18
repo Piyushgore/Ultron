@@ -24,6 +24,10 @@ import {
   readMemoriesFromFile,
   writeMemoriesToFile,
 } from "@/lib/server/memory-file";
+import {
+  buildStudioContextSummary,
+  mentionsYouTubeStudio,
+} from "@/lib/server/youtube-studio/chat-context";
 import type {
   CalendarEventItem,
   CalendarProposal,
@@ -50,6 +54,17 @@ function mentionsScheduleOrCalendar(message: string): boolean {
   );
 }
 
+function withBoundedTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), timeoutMs)),
+  ]);
+}
+
 export async function handleChatPost(
   request: Request,
   deps?: {
@@ -58,8 +73,10 @@ export async function handleChatPost(
     generateReply?: typeof generateUltronChatReply;
     getGoogleAuth?: typeof getValidGoogleAccessToken;
     readVaultComms?: typeof readCommsVault;
+    getStudioContext?: () => Promise<string>;
   }
 ) {
+  const startedAt = Date.now();
   try {
     const body = await request.json();
     const message = String(body?.message || "").trim();
@@ -79,16 +96,45 @@ export async function handleChatPost(
     const needLiveComputerCheck =
       !deps?.capabilitiesOverride &&
       (mentionsComputerControl(message) || isCinematicIntroRequest(message));
+    const needStudioContext = mentionsYouTubeStudio(message);
 
-    const [fileMemories, googleAuth, vaultComms, computerStatusRes] =
-      await Promise.all([
-        hasClientMemories ? Promise.resolve(null) : readMemoriesFromFile(),
+    const [
+      fileMemories,
+      googleAuth,
+      vaultComms,
+      computerStatusRes,
+      studioContext,
+    ] = await Promise.all([
+      hasClientMemories
+        ? Promise.resolve(null)
+        : withBoundedTimeout(readMemoriesFromFile(), 2000, null),
+      withBoundedTimeout(
         (deps?.getGoogleAuth || getValidGoogleAccessToken)(),
-        (deps?.readVaultComms || readCommsVault)(),
-        needLiveComputerCheck
-          ? (deps?.getComputerStatus || getComputerSystemStatus)().catch(() => null)
-          : Promise.resolve(null),
-      ]);
+        2000,
+        { session: null, accessToken: null }
+      ),
+      mentionsCommsOrEmail(message)
+        ? withBoundedTimeout(
+            (deps?.readVaultComms || readCommsVault)(),
+            1500,
+            []
+          )
+        : Promise.resolve([]),
+      needLiveComputerCheck
+        ? withBoundedTimeout(
+            (deps?.getComputerStatus || getComputerSystemStatus)(),
+            2000,
+            null
+          )
+        : Promise.resolve(null),
+      needStudioContext
+        ? withBoundedTimeout(
+            (deps?.getStudioContext || (() => buildStudioContextSummary()))(),
+            1500,
+            "YouTube Studio context temporarily unavailable."
+          )
+        : Promise.resolve(undefined),
+    ]);
 
     const baseMemories = hasClientMemories
       ? clientMemories
@@ -115,17 +161,17 @@ export async function handleChatPost(
       );
 
       const needCalFetch =
-        !calendarCache ||
-        calendarCache.key !== cacheKey ||
-        calendarCache.expiresAt < nowMs ||
-        mentionsScheduleOrCalendar(message);
+        mentionsScheduleOrCalendar(message) &&
+        (!calendarCache ||
+          calendarCache.key !== cacheKey ||
+          calendarCache.expiresAt < nowMs);
 
       const needGmailFetch =
         hasGmail &&
         mentionsCommsOrEmail(message) &&
         (!gmailCache || gmailCache.key !== cacheKey || gmailCache.expiresAt < nowMs);
 
-      if (!needCalFetch && calendarCache?.key === cacheKey) {
+      if (calendarCache?.key === cacheKey && calendarCache.expiresAt >= nowMs) {
         calendarEvents = calendarCache.events;
       }
       if (!needGmailFetch && gmailCache?.key === cacheKey) {
@@ -134,8 +180,12 @@ export async function handleChatPost(
 
       if (needCalFetch || needGmailFetch) {
         const [calRes, gmailRes] = await Promise.allSettled([
-          needCalFetch ? fetchTodayCalendarEvents(accessToken) : Promise.resolve(null),
-          needGmailFetch ? fetchRecentGmailMessages(accessToken, 5) : Promise.resolve(null),
+          needCalFetch
+            ? withBoundedTimeout(fetchTodayCalendarEvents(accessToken), 2500, null)
+            : Promise.resolve(null),
+          needGmailFetch
+            ? withBoundedTimeout(fetchRecentGmailMessages(accessToken, 5), 2500, null)
+            : Promise.resolve(null),
         ]);
         if (calRes.status === "fulfilled" && Array.isArray(calRes.value)) {
           calendarEvents = calRes.value;
@@ -191,6 +241,8 @@ export async function handleChatPost(
         },
       });
 
+    const contextMs = Date.now() - startedAt;
+    const aiStart = Date.now();
     const generateFn = deps?.generateReply || generateUltronChatReply;
     const result = await generateFn({
       message,
@@ -198,7 +250,16 @@ export async function handleChatPost(
       memories: activeMemories,
       calendarEvents,
       recentComms,
+      studioContext,
       capabilities,
+    });
+    const aiMs = Date.now() - aiStart;
+    console.info("[chat-timing]", {
+      contextMs,
+      aiMs,
+      totalMs: Date.now() - startedAt,
+      needStudioContext,
+      needLiveComputerCheck,
     });
 
     const now = new Date().toISOString();

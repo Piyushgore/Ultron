@@ -1,5 +1,5 @@
-const CACHE_NAME = "ultron-shell-v1";
-const SHELL_URLS = ["/", "/memory", "/hub", "/manifest.webmanifest"];
+const CACHE_NAME = "ultron-shell-v2";
+const SHELL_URLS = ["/", "/comms", "/memory", "/hub", "/studio", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -25,7 +25,13 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  if (
+    event.request.method !== "GET" ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/_next/") ||
+    url.searchParams.has("_rsc") ||
+    event.request.headers.get("RSC") === "1"
+  ) {
     return;
   }
 

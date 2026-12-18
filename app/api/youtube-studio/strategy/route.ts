@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ensureProductionStartedForApprovedIdea } from "@/lib/server/youtube-studio/production/service";
 import {
   generateContentPlan,
   getContentStrategyState,
@@ -61,6 +62,21 @@ export async function POST(request: Request) {
             ? body.laterPerformanceNotes
             : undefined,
       });
+
+      if (body?.status === "approved") {
+        const prodResult = await ensureProductionStartedForApprovedIdea({
+          ideaId,
+        });
+        return NextResponse.json(
+          {
+            ...state,
+            productionJob: prodResult.job,
+            productionError: prodResult.error || null,
+          },
+          { status: 200 }
+        );
+      }
+
       return NextResponse.json(state, { status: 200 });
     }
 

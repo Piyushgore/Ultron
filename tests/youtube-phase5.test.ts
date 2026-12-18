@@ -3,11 +3,17 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { handleChatPost } from "@/app/api/chat/route";
+import { buildDefaultCapabilitySnapshot } from "@/lib/server/ai/identity-protocol";
 import {
   GOOGLE_DRIVE_FILE_SCOPE,
   YOUTUBE_UPLOAD_SCOPE,
   buildGoogleAuthUrl,
 } from "@/lib/server/google-oauth";
+import {
+  buildStudioContextSummary,
+  mentionsYouTubeStudio,
+} from "@/lib/server/youtube-studio/chat-context";
 import {
   selectOptimalLanguage,
   type LanguagePerformanceSample,
@@ -17,7 +23,11 @@ import {
   type StudioNotification,
 } from "@/lib/server/youtube-studio/notifications";
 import { generateOriginalProductionScript } from "@/lib/server/youtube-studio/production/script-generator";
-import type { ProductionJob } from "@/lib/server/youtube-studio/production/types";
+import { ensureProductionStartedForApprovedIdea } from "@/lib/server/youtube-studio/production/service";
+import {
+  resolvePresetDimensions,
+  type ProductionJob,
+} from "@/lib/server/youtube-studio/production/types";
 import {
   generateYouTubeMetadataPackage,
   validateYouTubeMetadata,
@@ -462,4 +472,133 @@ test("Task A: Incremental YouTube upload OAuth never includes drive.file and rep
   });
   assert.equal(connected.status, "connected");
   assert.equal(connected.hasUploadScope, true);
+});
+
+test("Task 1 & 2: Approved idea auto-starts exactly one Shorts 9:16 30fps job and prevents duplicate dispatch", async () => {
+  const preview916 = resolvePresetDimensions("preview_480p", "9:16");
+  assert.deepEqual(
+    { width: preview916.width, height: preview916.height, fps: preview916.fps },
+    { width: 480, height: 854, fps: 30 }
+  );
+  const final916 = resolvePresetDimensions("final_shorts_1080x1920", "9:16");
+  assert.deepEqual(
+    { width: final916.width, height: final916.height, fps: final916.fps },
+    { width: 1080, height: 1920, fps: 30 }
+  );
+
+  const idea = makeIdea({
+    format: "3d_animated_short",
+    productionBrief: {
+      ...makeIdea().productionBrief,
+      targetAspectRatio: "9:16",
+      targetDurationSeconds: 45,
+    },
+  });
+  let jobsDb: ProductionJob[] = [];
+  const storeDeps = {
+    read: async () => jobsDb,
+    write: async (next: ProductionJob[]) => {
+      jobsDb = next;
+    },
+  };
+
+  // First call creates 1 job; second call does not duplicate
+  const first = await ensureProductionStartedForApprovedIdea(
+    { ideaId: idea.id },
+    { storeDeps, getIdeaById: async () => idea }
+  );
+  assert.ok(first.job);
+  assert.equal(first.alreadyExisted, false);
+  assert.equal(jobsDb.length, 1);
+  assert.equal(jobsDb[0].aspectRatio, "9:16");
+
+  const second = await ensureProductionStartedForApprovedIdea(
+    { ideaId: idea.id },
+    { storeDeps, getIdeaById: async () => idea }
+  );
+  assert.equal(second.alreadyExisted, true);
+  assert.equal(second.job?.id, first.job?.id);
+  assert.equal(jobsDb.length, 1);
+});
+
+test("Task 3 & 4: Studio context summary, chat injection, and latency/failure resilience", async () => {
+  assert.equal(mentionsYouTubeStudio("hi ultron"), false);
+  assert.equal(mentionsYouTubeStudio("which videos are approved for publishing?"), true);
+
+  const summary = await buildStudioContextSummary({
+    readStrategy: async () => ({
+      ideas: [makeIdea({ status: "approved", title: "Quantum Hooks Short" })],
+    }),
+    readJobs: async () => [makeReadyJob({ ideaTitle: "Quantum Hooks Short" })],
+    readNotifications: async () => [],
+    readDrive: async () => null,
+  });
+  assert.match(summary, /Quantum Hooks Short/);
+  assert.match(summary, /Awaiting Your Review \(1\)/);
+
+  // Ordinary chat skips Studio context & does not block on Studio failure
+  let capturedStudioCtx: string | undefined;
+  const fastRes = await handleChatPost(
+    new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "hi", memories: [] }),
+    }),
+    {
+      capabilitiesOverride: buildDefaultCapabilitySnapshot(),
+      getGoogleAuth: async () => ({ session: null, accessToken: null }),
+      readVaultComms: async () => [],
+      getStudioContext: async () => {
+        throw new Error("should not be called for ordinary greeting");
+      },
+      generateReply: async (p) => {
+        capturedStudioCtx = p.studioContext;
+        return {
+          reply: "Good afternoon, Sir.",
+          spokenReply: "Good afternoon, Sir.",
+          memoriesToSave: [],
+          calendarProposal: null,
+          commsProposal: null,
+          callProposal: null,
+          computerProposal: null,
+        };
+      },
+    }
+  );
+  assert.equal(fastRes.status, 200);
+  assert.equal(capturedStudioCtx, undefined);
+
+  // Studio question injects context and stays usable even if Studio retrieval fails
+  const studioRes = await handleChatPost(
+    new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: "What stage is my YouTube video production at?",
+        memories: [],
+      }),
+    }),
+    {
+      capabilitiesOverride: buildDefaultCapabilitySnapshot(),
+      getGoogleAuth: async () => ({ session: null, accessToken: null }),
+      readVaultComms: async () => [],
+      getStudioContext: async () => {
+        throw new Error("Vault temporarily locked");
+      },
+      generateReply: async (p) => {
+        capturedStudioCtx = p.studioContext;
+        return {
+          reply: "Checking Studio status.",
+          spokenReply: "Checking Studio status.",
+          memoriesToSave: [],
+          calendarProposal: null,
+          commsProposal: null,
+          callProposal: null,
+          computerProposal: null,
+        };
+      },
+    }
+  );
+  assert.equal(studioRes.status, 200);
+  assert.match(String(capturedStudioCtx), /unavailable/i);
 });

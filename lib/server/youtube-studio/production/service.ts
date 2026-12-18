@@ -56,6 +56,15 @@ const ACTIVE_STATUSES = new Set<ProductionJob["status"]>([
   "QUALITY_CHECK",
 ]);
 
+const NON_DUPLICATE_EXISTING_STATUSES = new Set<ProductionJob["status"]>([
+  ...ACTIVE_STATUSES,
+  "READY_FOR_REVIEW",
+  "AWAITING_PUBLISH_APPROVAL",
+  "APPROVED",
+  "UPLOADING_TO_YOUTUBE",
+  "PUBLISHED",
+]);
+
 const activeAbortControllers = new Map<string, AbortController>();
 
 export interface ProductionServiceDeps {
@@ -492,6 +501,42 @@ export async function retryProductionJob(
 
   await provider.dispatchJob(next);
   return next;
+}
+
+export async function ensureProductionStartedForApprovedIdea(
+  params: {
+    ideaId: string;
+    preset?: RenderPresetId;
+  },
+  deps: ProductionServiceDeps = {}
+): Promise<{ job: ProductionJob | null; alreadyExisted: boolean; error?: string }> {
+  const storeDeps = deps.storeDeps ?? {};
+  const existingJobs = await listProductionJobs(storeDeps);
+  const existing = existingJobs.find(
+    (j) => j.ideaId === params.ideaId && NON_DUPLICATE_EXISTING_STATUSES.has(j.status)
+  );
+  if (existing) {
+    return { job: existing, alreadyExisted: true };
+  }
+
+  try {
+    const job = await startProductionForIdea(
+      {
+        ideaId: params.ideaId,
+        preset: params.preset ?? "preview_480p",
+      },
+      deps
+    );
+    return { job, alreadyExisted: false };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Failed to start production job.";
+    const updatedJobs = await listProductionJobs(storeDeps).catch(() => []);
+    const failedJob =
+      updatedJobs.find((j) => j.ideaId === params.ideaId && j.status === "FAILED") ??
+      null;
+    return { job: failedJob, alreadyExisted: false, error: message };
+  }
 }
 
 export async function updateProductionJobScript(

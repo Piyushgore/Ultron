@@ -243,10 +243,10 @@ export interface ExternalVisualAdapterConfig {
 export const RENDER_PRESETS: Record<RenderPresetId, RenderPresetSpec> = {
   preview_480p: {
     id: "preview_480p",
-    label: "Preview (480p CPU-Friendly)",
+    label: "Preview (480p, 30 FPS CPU-Friendly)",
     width: 854,
     height: 480,
-    fps: 24,
+    fps: 30,
     crf: 26,
     maxThreads: 2,
   },

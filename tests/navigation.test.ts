@@ -38,4 +38,9 @@ test("All primary App Router pages include UltronNav and responsive mobile drawe
   assert.match(navSrc, /ultron-mobile-nav/);
   assert.match(navSrc, /aria-current=/);
   assert.match(navSrc, /ULTRON_NAV_ITEMS/);
+
+  const swSrc = await fs.readFile(path.join(root, "public/sw.js"), "utf8");
+  assert.match(swSrc, /_rsc/);
+  assert.match(swSrc, /\/studio/);
+  assert.match(swSrc, /\/comms/);
 });
