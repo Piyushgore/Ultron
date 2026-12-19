@@ -1,16 +1,21 @@
+import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
 import {
-  DEFAULT_KOKORO_SPEED,
-  DEFAULT_KOKORO_VOICE,
-  synthesizeLocalKokoroWav,
-} from "@/lib/server/tts/local-kokoro";
-import { synthesizeLocalPiperWav } from "@/lib/server/tts/local-piper";
+  NarrationPausedError,
+  synthesizeSceneNarrationElevenLabs,
+} from "../voice/elevenlabs-studio";
 import { resolveSafeArtifactPath } from "./storage";
 import type { ProductionScene } from "./types";
 
+const execFileAsync = promisify(execFile);
+
 export interface NarrationDeps {
-  synthKokoro?: typeof synthesizeLocalKokoroWav;
-  synthPiper?: typeof synthesizeLocalPiperWav;
+  synthElevenLabsWav?: (
+    text: string,
+    opts: { signal?: AbortSignal; env?: Record<string, string | undefined> }
+  ) => Promise<{ audio: Buffer }>;
   writeFile?: (filePath: string, data: Buffer) => Promise<void>;
   env?: Record<string, string | undefined>;
 }
@@ -24,6 +29,35 @@ export function readWavDurationSeconds(wav: Buffer): number {
   return Number((dataBytes / byteRate).toFixed(2));
 }
 
+async function defaultSynthElevenLabsWav(
+  text: string,
+  opts: { signal?: AbortSignal }
+): Promise<{ audio: Buffer }> {
+  const res = await synthesizeSceneNarrationElevenLabs({ text });
+  const mp3Buf = Buffer.from(res.audioBase64, "base64");
+  const ffmpegBin = path.join(
+    process.cwd(),
+    "node_modules",
+    "ffmpeg-static",
+    "ffmpeg"
+  );
+  const tmpMp3 = `/tmp/ultron-el-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp3`;
+  const tmpWav = tmpMp3.replace(/\.mp3$/, ".wav");
+  await fs.writeFile(tmpMp3, mp3Buf);
+  try {
+    await execFileAsync(
+      ffmpegBin,
+      ["-y", "-i", tmpMp3, "-ar", "24000", "-ac", "1", tmpWav],
+      { signal: opts.signal }
+    );
+    const wavBuf = await fs.readFile(tmpWav);
+    return { audio: wavBuf };
+  } finally {
+    await fs.rm(tmpMp3, { force: true }).catch(() => {});
+    await fs.rm(tmpWav, { force: true }).catch(() => {});
+  }
+}
+
 export async function generateSceneNarrations(params: {
   jobId: string;
   scenes: ProductionScene[];
@@ -31,15 +65,14 @@ export async function generateSceneNarrations(params: {
   deps?: NarrationDeps;
 }): Promise<{
   scenes: ProductionScene[];
-  providerUsed: "kokoro_local" | "piper_local";
+  providerUsed: "elevenlabs";
 }> {
   const env = params.deps?.env ?? process.env;
-  const synthKokoro = params.deps?.synthKokoro ?? synthesizeLocalKokoroWav;
-  const synthPiper = params.deps?.synthPiper ?? synthesizeLocalPiperWav;
+  const synthElevenLabs =
+    params.deps?.synthElevenLabsWav ?? defaultSynthElevenLabsWav;
   const writeFile =
     params.deps?.writeFile ?? ((p, buf) => fs.writeFile(p, buf));
 
-  let providerUsed: "kokoro_local" | "piper_local" = "kokoro_local";
   const updated: ProductionScene[] = [];
 
   for (const scene of params.scenes) {
@@ -51,24 +84,23 @@ export async function generateSceneNarrations(params: {
 
     let audioBuffer: Buffer;
     try {
-      const res = await synthKokoro(scene.narrationText, {
-        voice: DEFAULT_KOKORO_VOICE,
-        rate: DEFAULT_KOKORO_SPEED / DEFAULT_KOKORO_SPEED, // 1.0 -> 0.88 speed
+      const res = await synthElevenLabs(scene.narrationText, {
         signal: params.signal,
         env,
       });
       audioBuffer = res.audio;
-    } catch (kokoroErr) {
-      if (kokoroErr instanceof Error && kokoroErr.name === "AbortError") {
-        throw kokoroErr;
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw err;
       }
-      providerUsed = "piper_local";
-      const piperRes = await synthPiper(scene.narrationText, {
-        rate: 0.95,
-        signal: params.signal,
-        env,
-      });
-      audioBuffer = piperRes.audio;
+      if (err instanceof NarrationPausedError) {
+        throw err;
+      }
+      throw new NarrationPausedError(
+        err instanceof Error
+          ? `ElevenLabs narration failed: ${err.message}`
+          : "ElevenLabs narration failed; pausing without Kokoro/Piper fallback."
+      );
     }
 
     const filename = `narration-${String(scene.index).padStart(2, "0")}.wav`;
@@ -84,9 +116,12 @@ export async function generateSceneNarrations(params: {
       ...scene,
       audioAssetRef: filename,
       actualAudioDurationSeconds: actualDuration,
-      durationSeconds: Math.max(scene.durationSeconds, Math.ceil(actualDuration + 0.5)),
+      durationSeconds: Math.max(
+        scene.durationSeconds,
+        Math.ceil(actualDuration + 0.5)
+      ),
     });
   }
 
-  return { scenes: updated, providerUsed };
+  return { scenes: updated, providerUsed: "elevenlabs" };
 }

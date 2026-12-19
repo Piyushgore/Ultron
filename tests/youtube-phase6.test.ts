@@ -64,7 +64,7 @@ test("Phase 6: ElevenLabs Voice Design previews, selection persistence, and Hind
     },
   });
   assert.equal(saved.voiceId, "voice-perm-2");
-  assert.equal(saved.modelId, "eleven_multilingual_v2");
+  assert.equal(saved.modelId, "eleven_v4");
   assert.equal(voiceState.cfg?.voiceId, "voice-perm-2");
 
   // 3. Hindi synthesis uses saved voiceId exclusively (never Kokoro) & updates char estimate

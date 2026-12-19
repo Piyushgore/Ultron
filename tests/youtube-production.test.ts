@@ -177,7 +177,7 @@ test("Script validation, subtitles, and FFmpeg command safety", () => {
   assert.ok(concatArgs.includes("+faststart"));
 });
 
-test("Narration fallback: falls back cleanly from Kokoro to Piper without failing", async () => {
+test("Narration exclusivity: uses ElevenLabs only and pauses without Kokoro/Piper fallback", async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ultron-narr-"));
   const env = { ULTRON_STUDIO_ARTIFACTS_DIR: tempRoot };
   await fs.mkdir(path.join(tempRoot, "prod-narr1"), { recursive: true });
@@ -192,10 +192,10 @@ test("Narration fallback: falls back cleanly from Kokoro to Piper without failin
         index: 1,
         title: "Scene 1",
         durationSeconds: 3,
-        narrationText: "Testing Piper fallback.",
-        subtitleText: "Testing Piper fallback.",
+        narrationText: "Testing ElevenLabs exclusive narration.",
+        subtitleText: "Testing ElevenLabs exclusive narration.",
         cameraDirection: "slow_push_in",
-        visualDescription: "Grid",
+        visualDescription: "Story",
         lightingDirection: "Dark",
         animationDirection: "Push",
         sfxRequirement: "None",
@@ -204,20 +204,42 @@ test("Narration fallback: falls back cleanly from Kokoro to Piper without failin
     ],
     deps: {
       env,
-      synthKokoro: async () => {
-        throw new Error("Kokoro unavailable in test");
-      },
-      synthPiper: async () => ({
-        audio: wav,
-        voiceId: "northern_english_male",
-        voiceLabel: "Piper",
-      }),
+      synthElevenLabsWav: async () => ({ audio: wav }),
     },
   });
 
-  assert.equal(providerUsed, "piper_local");
+  assert.equal(providerUsed, "elevenlabs");
   assert.equal(scenes[0]?.audioAssetRef, "narration-01.wav");
   assert.equal(scenes[0]?.actualAudioDurationSeconds, 2.5);
+
+  await assert.rejects(
+    () =>
+      generateSceneNarrations({
+        jobId: "prod-narr1",
+        scenes: [
+          {
+            index: 1,
+            title: "Scene 1",
+            durationSeconds: 3,
+            narrationText: "Should pause on failure.",
+            subtitleText: "Should pause on failure.",
+            cameraDirection: "slow_push_in",
+            visualDescription: "Story",
+            lightingDirection: "Dark",
+            animationDirection: "Push",
+            sfxRequirement: "None",
+            assetType: "procedural_3d_grid",
+          },
+        ],
+        deps: {
+          env,
+          synthElevenLabsWav: async () => {
+            throw new Error("ElevenLabs quota exhausted");
+          },
+        },
+      }),
+    /ElevenLabs/i
+  );
 
   await fs.rm(tempRoot, { recursive: true, force: true });
 });
@@ -299,10 +321,8 @@ test("End-to-end production pipeline: approved-only guard, real procedural PNG +
           }),
       },
       narrationDeps: {
-        synthKokoro: async () => ({
+        synthElevenLabsWav: async () => ({
           audio: silentWav,
-          voiceId: "am_michael",
-          voiceLabel: "Kokoro",
         }),
       },
     }
@@ -312,7 +332,7 @@ test("End-to-end production pipeline: approved-only guard, real procedural PNG +
   assert.equal(completedJob.progressPct, 100);
   assert.equal(completedJob.videoRef, "draft.mp4");
   assert.equal(completedJob.subtitleRef, "subtitles.srt");
-  assert.equal(completedJob.narrationProviderUsed, "kokoro_local");
+  assert.equal(completedJob.narrationProviderUsed, "elevenlabs");
   assert.ok(completedJob.qualityReport?.overallPassed);
   assert.equal(completedJob.qualityReport?.width, 480);
   assert.equal(completedJob.qualityReport?.height, 854);
@@ -373,10 +393,8 @@ test("End-to-end production pipeline: approved-only guard, real procedural PNG +
       env,
       skipDiskCheck: true,
       narrationDeps: {
-        synthKokoro: async () => ({
+        synthElevenLabsWav: async () => ({
           audio: silentWav,
-          voiceId: "am_michael",
-          voiceLabel: "Kokoro",
         }),
       },
       rendererDeps: {

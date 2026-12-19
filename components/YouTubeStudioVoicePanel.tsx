@@ -144,7 +144,7 @@ export function YouTubeStudioVoicePanel() {
             <span>ELEVENLABS HINDI VIDEO NARRATOR (VIDEO ONLY)</span>
           </h2>
           <p className="text-[11px] text-zinc-400 mt-0.5">
-            Exclusive video narration via ElevenLabs Voice Design (`eleven_multilingual_v2`). Personal assistant voice remains unchanged.
+            Exclusive video narration via ElevenLabs Voice Design (`eleven_v4`). Personal assistant voice remains unchanged.
           </p>
         </div>
 

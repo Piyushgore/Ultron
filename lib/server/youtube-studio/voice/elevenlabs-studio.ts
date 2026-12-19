@@ -13,7 +13,7 @@ export const DEFAULT_HINDI_VOICE_DESCRIPTION =
 export const DEFAULT_HINDI_AUDITION_SAMPLE =
   "रात के तीन बजे, जब पूरा शहर सो रहा था... एक छोटा सा सिस्टम, चुपचाप 100 करोड़ डेटा पॉइंट्स का विश्लेषण कर रहा था। लेकिन सवाल यह है — क्या यह इंसान से आगे निकल सकता है?";
 
-export const DEFAULT_HINDI_TTS_MODEL = "eleven_multilingual_v2";
+export const DEFAULT_HINDI_TTS_MODEL = "eleven_v4";
 
 export interface StudioNarratorVoiceConfig {
   voiceId: string;
