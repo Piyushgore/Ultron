@@ -26,12 +26,14 @@ test("Phase 6: ElevenLabs Voice Design previews, selection persistence, and Hind
     },
   };
 
-  // 1. Voice Design returns 3 candidates
+  // 1. Voice Design returns 3 candidates using eleven_ttv_v4
   const { previews } = await designHindiNarratorPreviews({
     deps: {
       ...storeDeps,
-      fetchFn: (async () =>
-        new Response(
+      fetchFn: (async (_url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        assert.equal(body.model_id, "eleven_ttv_v4");
+        return new Response(
           JSON.stringify({
             previews: [
               { generated_voice_id: "gen-1", audio_base_64: "YQ==", media_type: "audio/mpeg", duration_secs: 5.1 },
@@ -40,7 +42,8 @@ test("Phase 6: ElevenLabs Voice Design previews, selection persistence, and Hind
             ],
           }),
           { status: 200 }
-        )) as typeof fetch,
+        );
+      }) as typeof fetch,
     },
   });
   assert.equal(previews.length, 3);
