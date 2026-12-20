@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Brain,
   Cpu,
@@ -15,7 +15,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ULTRON_NAV_ITEMS, isNavItemActive } from "@/lib/navigation";
 import type { GoogleStatus } from "@/lib/types";
 
@@ -38,9 +38,49 @@ export function UltronNav(props: {
   googleStatus?: GoogleStatus | null;
 }) {
   const pathname = usePathname() || "/";
+  const router = useRouter();
+  const navTimerRef = useRef<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [installPrompt, setInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (navTimerRef.current !== null) {
+        window.clearTimeout(navTimerRef.current);
+        navTimerRef.current = null;
+      }
+    };
+  }, [pathname]);
+
+  const handleNavClick = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+      if (
+        e.metaKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.button !== 0
+      ) {
+        return;
+      }
+      setMobileMenuOpen(false);
+      if (href === pathname) {
+        return;
+      }
+      e.preventDefault();
+      router.push(href);
+      if (navTimerRef.current !== null) {
+        window.clearTimeout(navTimerRef.current);
+      }
+      navTimerRef.current = window.setTimeout(() => {
+        if (window.location.pathname !== href) {
+          window.location.assign(href);
+        }
+      }, 400);
+    },
+    [pathname, router]
+  );
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -66,19 +106,50 @@ export function UltronNav(props: {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#ff3046]/20 bg-[#040409]/90 backdrop-blur-xl">
+    <header className="sticky top-0 z-50 border-b border-[#ff3046]/25 bg-[#040409]/92 backdrop-blur-xl">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
-        <Link href="/" className="flex items-center gap-2.5 group shrink-0">
-          <span className="relative flex h-8 w-8 items-center justify-center rounded-full border border-[#ff3046]/60 bg-[#ff3046]/15 shadow-[0_0_16px_rgba(255,48,70,0.45)]">
-            <span className="h-3 w-3 rounded-full bg-[#ff3046] shadow-[0_0_10px_#ff3046]" />
-            <span className="absolute inset-0 rounded-full border border-[#00e5ff]/40 animate-ultron-spin" />
+        <Link
+          href="/"
+          onClick={(e) => handleNavClick(e, "/")}
+          className="flex items-center gap-3 group shrink-0"
+        >
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[#ff3046]/60 bg-gradient-to-br from-[#160810] via-[#090a14] to-[#05141d] shadow-[0_0_18px_rgba(255,48,70,0.45),inset_0_0_10px_rgba(0,229,255,0.2)] transition-transform duration-300 group-hover:scale-105">
+            <svg
+              viewBox="0 0 36 36"
+              className="h-6 w-6"
+              fill="none"
+              aria-hidden="true"
+            >
+              <polygon
+                points="18,2 31,9.5 31,26.5 18,34 5,26.5 5,9.5"
+                stroke="#00e5ff"
+                strokeOpacity="0.65"
+                strokeWidth="1.4"
+                fill="rgba(0,229,255,0.06)"
+              />
+              <path
+                d="M10 14.5 L16 17.5 L14 21.5 L9.5 19 Z"
+                fill="#ff3046"
+              />
+              <path
+                d="M26 14.5 L20 17.5 L22 21.5 L26.5 19 Z"
+                fill="#ff3046"
+              />
+              <path
+                d="M13 25.5 L18 28 L23 25.5"
+                stroke="#00e5ff"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+              <circle cx="18" cy="11.5" r="2.1" fill="#00e5ff" />
+            </svg>
           </span>
           <div className="flex flex-col">
-            <span className="font-[family-name:var(--font-orbitron)] text-sm font-bold tracking-[0.22em] text-white sm:text-base">
-              ULTRON
+            <span className="font-[family-name:var(--font-orbitron)] text-sm font-extrabold tracking-[0.26em] text-white sm:text-base drop-shadow-[0_0_8px_rgba(255,48,70,0.35)]">
+              U.L.T.R.O.N
             </span>
-            <span className="text-[10px] font-mono uppercase tracking-widest text-[#00e5ff]/80">
-              Piyush // SYBSc CS
+            <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00e5ff]/85">
+              STARK PROTOCOL // PEACEKEEPER AI
             </span>
           </div>
         </Link>
@@ -95,6 +166,7 @@ export function UltronNav(props: {
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={(e) => handleNavClick(e, item.href)}
                 aria-current={active ? "page" : undefined}
                 className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-all ${
                   active
@@ -212,7 +284,7 @@ export function UltronNav(props: {
                 key={`mob-${item.href}`}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={(e) => handleNavClick(e, item.href)}
                 className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-all ${
                   active
                     ? "bg-[#ff3046]/20 text-white border border-[#ff3046]/50"

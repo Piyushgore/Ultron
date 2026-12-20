@@ -61,7 +61,7 @@ export function BootSequenceOverlay(props: {
       role="dialog"
       aria-modal="true"
       aria-label="ULTRON System Initialization"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#030306]/95 ultron-grid-bg px-4 py-6 backdrop-blur-md"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[#030306]/95 ultron-grid-bg px-4 py-6 backdrop-blur-md"
     >
       <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-black/80 p-5 sm:p-6 shadow-[0_0_50px_rgba(0,229,255,0.08)]">
         <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-4">

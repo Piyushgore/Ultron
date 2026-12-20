@@ -28,6 +28,17 @@ const ALLOWED_TRANSITIONS = new Set<SceneTransitionType>([
   "dip_to_black",
 ]);
 
+const ALLOWED_CHARACTER_IDS = new Set([
+  "arav_investigator",
+  "mira_analyst",
+  "kabir_architect",
+]);
+
+function resolveSafeCharacterId(raw: unknown, fallback = "arav_investigator"): string {
+  const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return ALLOWED_CHARACTER_IDS.has(val) ? val : fallback;
+}
+
 function normalizeCharacterPosition(
   pos: Partial<CharacterPosition> | undefined
 ): CharacterPosition | undefined {
@@ -52,9 +63,10 @@ export function validateProductionScript(
     throw new Error("Production script must contain at least one scene.");
   }
 
-  const defaultCharacterId =
-    rawScenes.find((s) => typeof s.characterId === "string" && s.characterId.trim())
-      ?.characterId?.trim() || "arav_investigator";
+  const rawFirstChar = rawScenes.find(
+    (s) => typeof s.characterId === "string" && s.characterId.trim()
+  )?.characterId;
+  const defaultCharacterId = resolveSafeCharacterId(rawFirstChar, "arav_investigator");
   const defaultContinuityTag =
     rawScenes.find((s) => typeof s.continuityTag === "string" && s.continuityTag.trim())
       ?.continuityTag?.trim() || `story-${defaultCharacterId}`;
@@ -95,7 +107,7 @@ export function validateProductionScript(
       visualPurpose: sc.visualPurpose ? String(sc.visualPurpose).trim() : undefined,
       onScreenText: sc.onScreenText ? String(sc.onScreenText).trim() : undefined,
       animationTemplate: sc.animationTemplate,
-      characterId: sc.characterId ? String(sc.characterId).trim() : defaultCharacterId,
+      characterId: resolveSafeCharacterId(sc.characterId, defaultCharacterId),
       characterPosition: normalizeCharacterPosition(sc.characterPosition),
       characterAction: sc.characterAction ? String(sc.characterAction).trim() : "character_explains",
       characterExpression: sc.characterExpression ? String(sc.characterExpression).trim() : "focused",
