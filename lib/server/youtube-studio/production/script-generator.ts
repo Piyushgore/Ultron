@@ -40,7 +40,9 @@ export function buildSoundDesignPlan(
           : idx === script.scenes.length - 1
             ? "chime"
             : "whoosh"),
-      timing: idx === 0 ? "start" : idx === script.scenes.length - 1 ? "end" : "start",
+      timing:
+        scene.sfxTiming ||
+        (idx === 0 ? "start" : idx === script.scenes.length - 1 ? "end" : "start"),
       optional: idx > 0,
     })),
   };
@@ -137,7 +139,13 @@ function buildDeterministicScript(
           },
         ];
 
-  const continuityTag = `protagonist-cobalt-coat-${idea.id.slice(-4)}`;
+  const characterId =
+    idea.format === "cinematic_documentary"
+      ? "kabir_architect"
+      : idea.format === "experimental"
+        ? "mira_analyst"
+        : "arav_investigator";
+  const continuityTag = `${characterId}-${idea.id.slice(-4)}`;
   const scenes: ProductionScene[] = [
     {
       index: 1,
@@ -150,15 +158,20 @@ function buildDeterministicScript(
       visualPurpose: "Establish visual curiosity hook in the first 1.5 seconds",
       onScreenText: copy[0].onScreen,
       animationTemplate: "story_sequence",
+      characterId,
+      characterPosition: { x: 0.48, y: 0.74, scale: 1.0, facing: "right" },
       characterAction: "protagonist_investigates",
       characterExpression: "curious",
       environmentSetting: "midnight_city_rooftop",
+      environmentProps: ["hologram_console", "floating_data_nodes"],
       cameraMovement: "dolly_push_in",
+      transitionType: "iris_reveal",
       continuityTag,
       lightingDirection: "Cool cyan rim light on deep midnight backdrop.",
       animationDirection: "Smooth camera push-in as protagonist raises hand toward the anomaly.",
       sfxRequirement: "Subtle low-frequency pulse riser (procedural).",
       sfxCue: "riser",
+      sfxTiming: "start",
       assetType: assetTypes[0],
     },
     {
@@ -172,15 +185,20 @@ function buildDeterministicScript(
       visualPurpose: "Sustain momentum with animated character gestures and shifting camera parallax",
       onScreenText: copy[1].onScreen,
       animationTemplate: "story_sequence",
-      characterAction: "character_explains",
+      characterId,
+      characterPosition: { x: 0.52, y: 0.74, scale: 1.02, facing: "right" },
+      characterAction: "walking",
       characterExpression: "focused",
       environmentSetting: "dark_server_corridor",
-      cameraMovement: "whip_pan_left",
+      environmentProps: ["warning_beacon", "floating_data_nodes"],
+      cameraMovement: "tracking_shot",
+      transitionType: "whip_pan",
       continuityTag,
       lightingDirection: "Balanced slate-blue and amber volumetric shafts.",
       animationDirection: "Dynamic parallax pan following character motion.",
       sfxRequirement: "Soft telemetry whoosh transition.",
       sfxCue: "whoosh",
+      sfxTiming: "start",
       assetType: assetTypes[1],
     },
     {
@@ -194,15 +212,20 @@ function buildDeterministicScript(
       visualPurpose: "Deliver memorable emotional payoff and loop-ready ending",
       onScreenText: copy[2].onScreen,
       animationTemplate: "object_reveal",
+      characterId,
+      characterPosition: { x: 0.50, y: 0.74, scale: 1.05, facing: "right" },
       characterAction: "reveal_discovery",
       characterExpression: "confident",
       environmentSetting: "glowing_lab",
+      environmentProps: ["hologram_console", "floating_data_nodes"],
       cameraMovement: "dramatic_zoom_out",
+      transitionType: "dip_to_black",
       continuityTag,
       lightingDirection: "Clean cinematic contrast with warm amber key highlight.",
       animationDirection: "Measured pull-out revealing the full environment.",
       sfxRequirement: "Clean resonant chime tail.",
       sfxCue: "chime",
+      sfxTiming: "end",
       assetType: assetTypes[2],
     },
   ];
@@ -279,7 +302,7 @@ export async function generateOriginalProductionScript(
         const res = await routeTextTask({
           taskName: "youtube_production_script",
           systemInstruction:
-            "You are ULTRON's scriptwriter. Return ONLY valid JSON matching {title, hook, factualNotes, scenes: [{index, title, durationSeconds, narrationText, subtitleText, cameraDirection, visualDescription, lightingDirection, animationDirection, sfxRequirement, assetType}]}. Never invent factual statistics or copy any creator.",
+            "You are ULTRON's scriptwriter. Return ONLY valid JSON matching {title, hook, factualNotes, scenes: [{index, title, durationSeconds, narrationText, subtitleText, cameraDirection, visualDescription, characterId, characterPosition, characterAction, characterExpression, environmentSetting, environmentProps, cameraMovement, transitionType, continuityTag, lightingDirection, animationDirection, sfxRequirement, sfxCue, sfxTiming, assetType}]}. Never invent factual statistics or copy any creator.",
           prompt,
         });
         return res.data || null;

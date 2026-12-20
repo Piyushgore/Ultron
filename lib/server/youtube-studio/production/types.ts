@@ -60,7 +60,25 @@ export type SoundEffectType =
   | "transition"
   | "reveal"
   | "chime"
+  | "footstep"
+  | "heartbeat"
+  | "data_blip"
+  | "thunder"
   | "none";
+
+export type SceneTransitionType =
+  | "cut"
+  | "crossfade"
+  | "whip_pan"
+  | "iris_reveal"
+  | "dip_to_black";
+
+export interface CharacterPosition {
+  x: number;
+  y: number;
+  scale?: number;
+  facing?: "left" | "right";
+}
 
 export interface SoundDesignSceneCue {
   sceneIndex: number;
@@ -93,15 +111,20 @@ export interface ProductionScene {
   visualPurpose?: string;
   onScreenText?: string;
   animationTemplate?: AnimationTemplateId;
+  characterId?: string;
+  characterPosition?: CharacterPosition;
   characterAction?: string;
   characterExpression?: string;
   environmentSetting?: string;
+  environmentProps?: string[];
   cameraMovement?: string;
+  transitionType?: SceneTransitionType;
   continuityTag?: string;
   lightingDirection: string;
   animationDirection: string;
   sfxRequirement: string;
   sfxCue?: SoundEffectType;
+  sfxTiming?: "start" | "mid" | "end";
   assetType: ProceduralAssetType;
   visualAssetRef?: string;
   audioAssetRef?: string;
@@ -138,6 +161,10 @@ export interface QualityReport {
   unexpectedSilenceDetected?: boolean | null;
   subtitleTimingValid?: boolean | null;
   unicodeSubtitleValid?: boolean | null;
+  subtitleSafeZoneValid?: boolean | null;
+  motionDetected?: boolean | null;
+  characterConsistencyValid?: boolean | null;
+  sceneContinuityValid?: boolean | null;
   languageConsistent?: boolean | null;
   checks: QualityCheckItem[];
   warnings: string[];

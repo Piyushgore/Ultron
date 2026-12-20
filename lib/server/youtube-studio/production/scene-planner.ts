@@ -1,7 +1,9 @@
 import type {
+  CharacterPosition,
   ProceduralAssetType,
   ProductionScene,
   ProductionScript,
+  SceneTransitionType,
 } from "./types";
 
 const ALLOWED_CAMERAS = new Set<ProductionScene["cameraDirection"]>([
@@ -18,6 +20,30 @@ const ALLOWED_ASSETS = new Set<ProceduralAssetType>([
   "procedural_hud_card",
 ]);
 
+const ALLOWED_TRANSITIONS = new Set<SceneTransitionType>([
+  "cut",
+  "crossfade",
+  "whip_pan",
+  "iris_reveal",
+  "dip_to_black",
+]);
+
+function normalizeCharacterPosition(
+  pos: Partial<CharacterPosition> | undefined
+): CharacterPosition | undefined {
+  if (!pos || typeof pos !== "object") return undefined;
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  const scale = Number(pos.scale);
+  return {
+    x: Math.max(0.24, Math.min(0.76, x)),
+    y: Math.max(0.5, Math.min(0.8, y)),
+    scale: Number.isFinite(scale) ? Math.max(0.75, Math.min(1.35, scale)) : 1,
+    facing: pos.facing === "left" ? "left" : "right",
+  };
+}
+
 export function validateProductionScript(
   input: Partial<ProductionScript>
 ): ProductionScript {
@@ -25,6 +51,13 @@ export function validateProductionScript(
   if (rawScenes.length === 0) {
     throw new Error("Production script must contain at least one scene.");
   }
+
+  const defaultCharacterId =
+    rawScenes.find((s) => typeof s.characterId === "string" && s.characterId.trim())
+      ?.characterId?.trim() || "arav_investigator";
+  const defaultContinuityTag =
+    rawScenes.find((s) => typeof s.continuityTag === "string" && s.continuityTag.trim())
+      ?.continuityTag?.trim() || `story-${defaultCharacterId}`;
 
   const scenes: ProductionScene[] = rawScenes.slice(0, 12).map((sc, idx) => {
     const narrationText = String(sc.narrationText || "").trim();
@@ -42,6 +75,12 @@ export function validateProductionScript(
     const assetType = ALLOWED_ASSETS.has(sc.assetType)
       ? sc.assetType
       : "procedural_3d_grid";
+    const transitionType =
+      sc.transitionType && ALLOWED_TRANSITIONS.has(sc.transitionType)
+        ? sc.transitionType
+        : idx === 0
+          ? "iris_reveal"
+          : "cut";
 
     return {
       index: idx + 1,
@@ -56,11 +95,17 @@ export function validateProductionScript(
       visualPurpose: sc.visualPurpose ? String(sc.visualPurpose).trim() : undefined,
       onScreenText: sc.onScreenText ? String(sc.onScreenText).trim() : undefined,
       animationTemplate: sc.animationTemplate,
-      characterAction: sc.characterAction ? String(sc.characterAction).trim() : undefined,
-      characterExpression: sc.characterExpression ? String(sc.characterExpression).trim() : undefined,
-      environmentSetting: sc.environmentSetting ? String(sc.environmentSetting).trim() : undefined,
-      cameraMovement: sc.cameraMovement ? String(sc.cameraMovement).trim() : undefined,
-      continuityTag: sc.continuityTag ? String(sc.continuityTag).trim() : undefined,
+      characterId: sc.characterId ? String(sc.characterId).trim() : defaultCharacterId,
+      characterPosition: normalizeCharacterPosition(sc.characterPosition),
+      characterAction: sc.characterAction ? String(sc.characterAction).trim() : "character_explains",
+      characterExpression: sc.characterExpression ? String(sc.characterExpression).trim() : "focused",
+      environmentSetting: sc.environmentSetting ? String(sc.environmentSetting).trim() : "midnight_city_rooftop",
+      environmentProps: Array.isArray(sc.environmentProps)
+        ? sc.environmentProps.map((p) => String(p).trim()).filter(Boolean)
+        : undefined,
+      cameraMovement: sc.cameraMovement ? String(sc.cameraMovement).trim() : "dolly_push_in",
+      transitionType,
+      continuityTag: sc.continuityTag ? String(sc.continuityTag).trim() : defaultContinuityTag,
       lightingDirection: String(
         sc.lightingDirection || "Clean dark studio lighting."
       ).trim(),
@@ -69,6 +114,8 @@ export function validateProductionScript(
       ).trim(),
       sfxRequirement: String(sc.sfxRequirement || "None").trim(),
       sfxCue: sc.sfxCue,
+      sfxTiming:
+        sc.sfxTiming === "mid" || sc.sfxTiming === "end" ? sc.sfxTiming : "start",
       assetType,
       visualAssetRef: sc.visualAssetRef,
       audioAssetRef: sc.audioAssetRef,
