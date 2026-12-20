@@ -120,14 +120,21 @@ test("YouTube Studio narration settings persist independently, enforce language 
   assert.equal(updated.preferredLanguage, "english");
 
   const statuses = await getStudioNarrationProviderStatuses(deps);
+  const kokoroCloud = statuses.find((s) => s.provider === "kokoro_cloud");
+  const piperCloud = statuses.find((s) => s.provider === "piper_cloud");
   const kokoro = statuses.find((s) => s.provider === "kokoro_local");
   const eleven = statuses.find((s) => s.provider === "elevenlabs");
+  assert.equal(kokoroCloud?.availableOnCloudWorker, true);
+  assert.equal(piperCloud?.availableOnCloudWorker, true);
   assert.equal(kokoro?.availableOnAppHost, true);
   assert.equal(kokoro?.availableOnCloudWorker, false);
   assert.equal(eleven?.availableOnCloudWorker, true);
   assert.equal(eleven?.commercialAllowed, false);
   assert.equal(eleven?.licensingNotice, ELEVENLABS_FREE_LICENSING_NOTICE);
 
+  assert.equal(isLanguageCompatibleWithProvider("kokoro_cloud", "hindi"), true);
+  assert.equal(isLanguageCompatibleWithProvider("piper_cloud", "hindi"), false);
+  assert.equal(isLanguageCompatibleWithProvider("piper_cloud", "english"), true);
   assert.equal(isLanguageCompatibleWithProvider("kokoro_local", "hindi"), false);
   assert.equal(isLanguageCompatibleWithProvider("elevenlabs", "hindi"), true);
 

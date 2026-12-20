@@ -70,6 +70,8 @@ export async function POST(request: Request) {
       const preset = body?.preset as RenderPresetId | undefined;
       const narrationProviderOverride =
         body?.narrationProviderOverride === "elevenlabs" ||
+        body?.narrationProviderOverride === "kokoro_cloud" ||
+        body?.narrationProviderOverride === "piper_cloud" ||
         body?.narrationProviderOverride === "kokoro_local" ||
         body?.narrationProviderOverride === "piper_local"
           ? body.narrationProviderOverride

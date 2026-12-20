@@ -26,6 +26,8 @@ import {
 
 export type StudioNarrationProviderId =
   | "elevenlabs"
+  | "kokoro_cloud"
+  | "piper_cloud"
   | "kokoro_local"
   | "piper_local";
 
@@ -33,6 +35,8 @@ export interface StudioNarrationSettings {
   defaultProvider: StudioNarrationProviderId;
   voiceByProvider: {
     elevenlabs: string;
+    kokoro_cloud: string;
+    piper_cloud: string;
     kokoro_local: string;
     piper_local: string;
   };
@@ -58,6 +62,8 @@ export const DEFAULT_STUDIO_NARRATION_SETTINGS: StudioNarrationSettings = {
   defaultProvider: "elevenlabs",
   voiceByProvider: {
     elevenlabs: VOICE_PROVIDER_REGISTRY.elevenlabs.defaultVoiceId,
+    kokoro_cloud: VOICE_PROVIDER_REGISTRY.kokoro_cloud.defaultVoiceId,
+    piper_cloud: VOICE_PROVIDER_REGISTRY.piper_cloud.defaultVoiceId,
     kokoro_local: VOICE_PROVIDER_REGISTRY.kokoro_local.defaultVoiceId,
     piper_local: VOICE_PROVIDER_REGISTRY.piper_local.defaultVoiceId,
   },
@@ -206,6 +212,30 @@ export async function getStudioNarrationProviderStatuses(
       ],
     },
     {
+      provider: "kokoro_cloud",
+      label: VOICE_PROVIDER_REGISTRY.kokoro_cloud.label,
+      availableOnAppHost: Boolean(kokoro.available),
+      availableOnCloudWorker: true,
+      supportedLanguages: VOICE_PROVIDER_REGISTRY.kokoro_cloud.supportedLanguages,
+      licensingNotice: VOICE_PROVIDER_REGISTRY.kokoro_cloud.licensingNotice,
+      commercialAllowed: true,
+      reason:
+        "Runs CPU inference on GitHub Actions worker with cached SHA-256 verified ONNX INT8 models (English & Hindi).",
+      voices: VOICE_PROVIDER_REGISTRY.kokoro_cloud.voices,
+    },
+    {
+      provider: "piper_cloud",
+      label: VOICE_PROVIDER_REGISTRY.piper_cloud.label,
+      availableOnAppHost: Boolean(piper.available),
+      availableOnCloudWorker: true,
+      supportedLanguages: VOICE_PROVIDER_REGISTRY.piper_cloud.supportedLanguages,
+      licensingNotice: VOICE_PROVIDER_REGISTRY.piper_cloud.licensingNotice,
+      commercialAllowed: true,
+      reason:
+        "Runs CPU inference on GitHub Actions worker with cached en_GB-northern_english_male-medium (English only).",
+      voices: VOICE_PROVIDER_REGISTRY.piper_cloud.voices,
+    },
+    {
       provider: "kokoro_local",
       label: VOICE_PROVIDER_REGISTRY.kokoro_local.label,
       availableOnAppHost: Boolean(kokoro.available),
@@ -285,11 +315,14 @@ export async function auditionStudioNarrationProvider(params: {
     };
   }
 
-  if (params.provider === "kokoro_local") {
+  if (params.provider === "kokoro_local" || params.provider === "kokoro_cloud") {
     const st = await (deps.checkKokoro ?? getLocalKokoroStatus)();
     if (!st.available) {
       throw new NarrationPausedError(
-        st.reason || "Kokoro ONNX local runtime is unavailable on this host.",
+        st.reason ||
+          (params.provider === "kokoro_cloud"
+            ? "Kokoro Cloud executes on GitHub Actions workers; local host preview is unavailable in Vercel."
+            : "Kokoro ONNX local runtime is unavailable on this host."),
         "KOKORO_UNAVAILABLE"
       );
     }
@@ -297,7 +330,7 @@ export async function auditionStudioNarrationProvider(params: {
       voice: params.voiceId || st.voiceId,
     });
     return {
-      provider: "kokoro_local",
+      provider: params.provider,
       audioBase64: wav.audio.toString("base64"),
       mediaType: "audio/wav",
       voiceId: wav.voiceId,
@@ -308,7 +341,10 @@ export async function auditionStudioNarrationProvider(params: {
   const piperStatus = await (deps.checkPiper ?? getLocalPiperStatus)();
   if (!piperStatus.available) {
     throw new NarrationPausedError(
-      piperStatus.reason || "Piper TTS local runtime is unavailable on this host.",
+      piperStatus.reason ||
+        (params.provider === "piper_cloud"
+          ? "Piper Cloud executes on GitHub Actions workers; local host preview is unavailable in Vercel."
+          : "Piper TTS local runtime is unavailable on this host."),
       "PIPER_UNAVAILABLE"
     );
   }
@@ -316,7 +352,7 @@ export async function auditionStudioNarrationProvider(params: {
     candidateId: params.voiceId || piperStatus.voiceId,
   });
   return {
-    provider: "piper_local",
+    provider: params.provider,
     audioBase64: wav.audio.toString("base64"),
     mediaType: "audio/wav",
     voiceId: wav.voiceId,

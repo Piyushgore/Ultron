@@ -3,6 +3,7 @@ import { completeCloudJob } from "@/lib/server/youtube-studio/cloud/worker-jobs"
 import { authenticateWorkerRequest } from "@/lib/server/youtube-studio/cloud/worker-route-auth";
 import type {
   DriveArtifactRecord,
+  ProductionJob,
   ProductionScript,
   QualityReport,
 } from "@/lib/server/youtube-studio/production/types";
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
     qualityReport?: QualityReport;
     driveArtifacts?: DriveArtifactRecord[];
     script?: ProductionScript;
-    narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
+    narrationProviderUsed?: ProductionJob["narrationProviderUsed"];
   }>(request);
   if (!auth.ok) return auth.response;
 

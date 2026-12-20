@@ -318,7 +318,7 @@ export async function updateCloudJobProgress(params: {
   currentStageLabel: string;
   lastSuccessfulStage?: string;
   script?: ProductionScript;
-  narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
+  narrationProviderUsed?: ProductionJob["narrationProviderUsed"];
   storeDeps?: ProductionStoreDeps;
 }): Promise<ProductionJob> {
   const job = await getProductionJob(params.jobId, params.storeDeps);
@@ -376,7 +376,7 @@ export async function completeCloudJob(params: {
   qualityReport: QualityReport;
   driveArtifacts: DriveArtifactRecord[];
   script?: ProductionScript;
-  narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
+  narrationProviderUsed?: ProductionJob["narrationProviderUsed"];
   storeDeps?: ProductionStoreDeps;
 }): Promise<ProductionJob> {
   const job = await getProductionJob(params.jobId, params.storeDeps);

@@ -90,6 +90,8 @@ export async function POST(request: Request) {
 
     if (action === "save_narration_settings") {
       const defaultProvider =
+        body?.defaultProvider === "kokoro_cloud" ||
+        body?.defaultProvider === "piper_cloud" ||
         body?.defaultProvider === "kokoro_local" ||
         body?.defaultProvider === "piper_local" ||
         body?.defaultProvider === "elevenlabs"
@@ -118,6 +120,8 @@ export async function POST(request: Request) {
 
     if (action === "audition_provider") {
       const provider: StudioNarrationProviderId =
+        body?.provider === "kokoro_cloud" ||
+        body?.provider === "piper_cloud" ||
         body?.provider === "kokoro_local" ||
         body?.provider === "piper_local" ||
         body?.provider === "elevenlabs"

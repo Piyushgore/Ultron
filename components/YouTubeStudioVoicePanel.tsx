@@ -11,7 +11,13 @@ interface VoicePreview {
 }
 
 interface StudioProviderStatus {
-  provider: "elevenlabs" | "kokoro_local" | "piper_local" | "browser_native";
+  provider:
+    | "elevenlabs"
+    | "kokoro_cloud"
+    | "piper_cloud"
+    | "kokoro_local"
+    | "piper_local"
+    | "browser_native";
   label: string;
   availableOnAppHost: boolean;
   availableOnCloudWorker: boolean;
@@ -23,9 +29,16 @@ interface StudioProviderStatus {
 }
 
 interface StudioNarrationSettings {
-  defaultProvider: "elevenlabs" | "kokoro_local" | "piper_local";
+  defaultProvider:
+    | "elevenlabs"
+    | "kokoro_cloud"
+    | "piper_cloud"
+    | "kokoro_local"
+    | "piper_local";
   voiceByProvider: {
     elevenlabs: string;
+    kokoro_cloud: string;
+    piper_cloud: string;
     kokoro_local: string;
     piper_local: string;
   };
@@ -138,7 +151,12 @@ export function YouTubeStudioVoicePanel() {
   };
 
   const handleSaveNarrationSettings = async (patch: {
-    defaultProvider?: "elevenlabs" | "kokoro_local" | "piper_local";
+    defaultProvider?:
+      | "elevenlabs"
+      | "kokoro_cloud"
+      | "piper_cloud"
+      | "kokoro_local"
+      | "piper_local";
     voiceId?: string;
     preferredLanguage?: "hindi" | "english" | "hinglish";
   }) => {
@@ -279,6 +297,8 @@ export function YouTubeStudioVoicePanel() {
                   void handleSaveNarrationSettings({
                     defaultProvider: e.target.value as
                       | "elevenlabs"
+                      | "kokoro_cloud"
+                      | "piper_cloud"
                       | "kokoro_local"
                       | "piper_local",
                   })
