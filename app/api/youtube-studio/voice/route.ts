@@ -6,14 +6,35 @@ import {
   saveSelectedHindiNarrator,
   synthesizeSceneNarrationElevenLabs,
 } from "@/lib/server/youtube-studio/voice/elevenlabs-studio";
+import {
+  REPRESENTATIVE_AUDITION_SCRIPTS,
+  auditionStudioNarrationProvider,
+  getStudioNarrationProviderStatuses,
+  getStudioNarrationSettings,
+  saveStudioNarrationSettings,
+  type StudioNarrationProviderId,
+} from "@/lib/server/youtube-studio/voice/studio-narration-settings";
+import type { VoiceLanguage } from "@/lib/voice/provider-registry";
 
 export async function GET() {
   try {
-    const status = await getStudioVoiceStatus();
-    return NextResponse.json(status, {
-      status: 200,
-      headers: { "Cache-Control": "no-store" },
-    });
+    const [status, narrationSettings, providerStatuses] = await Promise.all([
+      getStudioVoiceStatus(),
+      getStudioNarrationSettings(),
+      getStudioNarrationProviderStatuses(),
+    ]);
+    return NextResponse.json(
+      {
+        ...status,
+        narrationSettings,
+        providerStatuses,
+        representativeScripts: REPRESENTATIVE_AUDITION_SCRIPTS,
+      },
+      {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Failed to load Studio voice status.";
@@ -65,6 +86,55 @@ export async function POST(request: Request) {
       );
       const audio = await synthesizeSceneNarrationElevenLabs({ text });
       return NextResponse.json(audio, { status: 200 });
+    }
+
+    if (action === "save_narration_settings") {
+      const defaultProvider =
+        body?.defaultProvider === "kokoro_local" ||
+        body?.defaultProvider === "piper_local" ||
+        body?.defaultProvider === "elevenlabs"
+          ? (body.defaultProvider as StudioNarrationProviderId)
+          : undefined;
+      const preferredLanguage =
+        body?.preferredLanguage === "hindi" ||
+        body?.preferredLanguage === "english" ||
+        body?.preferredLanguage === "hinglish"
+          ? (body.preferredLanguage as VoiceLanguage)
+          : undefined;
+      const voiceId =
+        typeof body?.voiceId === "string" ? body.voiceId.trim() : undefined;
+
+      const narrationSettings = await saveStudioNarrationSettings({
+        defaultProvider,
+        preferredLanguage,
+        voiceId,
+      });
+      const providerStatuses = await getStudioNarrationProviderStatuses();
+      return NextResponse.json(
+        { narrationSettings, providerStatuses },
+        { status: 200 }
+      );
+    }
+
+    if (action === "audition_provider") {
+      const provider: StudioNarrationProviderId =
+        body?.provider === "kokoro_local" ||
+        body?.provider === "piper_local" ||
+        body?.provider === "elevenlabs"
+          ? body.provider
+          : "elevenlabs";
+      const language: VoiceLanguage =
+        body?.language === "english" || body?.language === "hinglish"
+          ? body.language
+          : "hindi";
+      const audition = await auditionStudioNarrationProvider({
+        provider,
+        voiceId:
+          typeof body?.voiceId === "string" ? body.voiceId.trim() : undefined,
+        language,
+        text: typeof body?.text === "string" ? body.text : undefined,
+      });
+      return NextResponse.json(audition, { status: 200 });
     }
 
     return NextResponse.json(

@@ -10,6 +10,29 @@ interface VoicePreview {
   durationSecs: number | null;
 }
 
+interface StudioProviderStatus {
+  provider: "elevenlabs" | "kokoro_local" | "piper_local" | "browser_native";
+  label: string;
+  availableOnAppHost: boolean;
+  availableOnCloudWorker: boolean;
+  supportedLanguages: string[];
+  licensingNotice: string;
+  commercialAllowed: boolean;
+  reason?: string;
+  voices: Array<{ id: string; label: string; description: string }>;
+}
+
+interface StudioNarrationSettings {
+  defaultProvider: "elevenlabs" | "kokoro_local" | "piper_local";
+  voiceByProvider: {
+    elevenlabs: string;
+    kokoro_local: string;
+    piper_local: string;
+  };
+  preferredLanguage: "hindi" | "english" | "hinglish";
+  updatedAt: string;
+}
+
 interface VoiceStatusResponse {
   entitlement: {
     available: boolean;
@@ -27,6 +50,9 @@ interface VoiceStatusResponse {
   defaultDescription: string;
   defaultSampleText: string;
   licensingNotice: string;
+  narrationSettings?: StudioNarrationSettings;
+  providerStatuses?: StudioProviderStatus[];
+  representativeScripts?: Record<"hindi" | "english" | "hinglish", string>;
 }
 
 export function YouTubeStudioVoicePanel() {
@@ -111,6 +137,76 @@ export function YouTubeStudioVoicePanel() {
     }
   };
 
+  const handleSaveNarrationSettings = async (patch: {
+    defaultProvider?: "elevenlabs" | "kokoro_local" | "piper_local";
+    voiceId?: string;
+    preferredLanguage?: "hindi" | "english" | "hinglish";
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_narration_settings", ...patch }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save Studio narration settings.");
+      }
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              narrationSettings: data.narrationSettings,
+              providerStatuses: data.providerStatuses ?? prev.providerStatuses,
+            }
+          : prev
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to save Studio narration settings."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAuditionProvider = async () => {
+    const activeProvider =
+      status?.narrationSettings?.defaultProvider || "elevenlabs";
+    const activeLang = status?.narrationSettings?.preferredLanguage || "hindi";
+    const activeVoice =
+      status?.narrationSettings?.voiceByProvider?.[activeProvider];
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "audition_provider",
+          provider: activeProvider,
+          voiceId: activeVoice,
+          language: activeLang,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Studio narration audition failed.");
+      }
+      setTestAudioUrl(
+        `data:${data.mediaType || "audio/mpeg"};base64,${data.audioBase64}`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Studio narration audition failed."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleTestPronunciation = async () => {
     setBusy(true);
     setError(null);
@@ -162,6 +258,112 @@ export function YouTubeStudioVoicePanel() {
             : status?.entitlement.reason || "Checking ElevenLabs..."}
         </span>
       </div>
+
+      {status?.narrationSettings && status?.providerStatuses && (
+        <div className="rounded-xl border border-white/10 bg-black/45 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-white">
+              YOUTUBE STUDIO NARRATION DEFAULT (INDEPENDENT OF ASSISTANT)
+            </span>
+            <span className="text-[10px] text-zinc-400">
+              No automatic fallback &bull; Pauses on failure
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] text-zinc-400">Default Narration Provider</span>
+              <select
+                disabled={busy}
+                value={status.narrationSettings.defaultProvider}
+                onChange={(e) =>
+                  void handleSaveNarrationSettings({
+                    defaultProvider: e.target.value as
+                      | "elevenlabs"
+                      | "kokoro_local"
+                      | "piper_local",
+                  })
+                }
+                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+              >
+                {status.providerStatuses
+                  .filter((p) => p.provider !== "browser_native")
+                  .map((p) => (
+                    <option key={p.provider} value={p.provider}>
+                      {p.label} {p.availableOnCloudWorker ? "(Cloud Ready)" : p.availableOnAppHost ? "(Local Host Only)" : "(Unavailable)"}
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] text-zinc-400">Provider Voice</span>
+              <select
+                disabled={busy}
+                value={
+                  status.narrationSettings.voiceByProvider[
+                    status.narrationSettings.defaultProvider
+                  ] || ""
+                }
+                onChange={(e) =>
+                  void handleSaveNarrationSettings({ voiceId: e.target.value })
+                }
+                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+              >
+                {(
+                  status.providerStatuses.find(
+                    (p) => p.provider === status.narrationSettings?.defaultProvider
+                  )?.voices || []
+                ).map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] text-zinc-400">Preferred Language</span>
+              <select
+                disabled={busy}
+                value={status.narrationSettings.preferredLanguage}
+                onChange={(e) =>
+                  void handleSaveNarrationSettings({
+                    preferredLanguage: e.target.value as
+                      | "hindi"
+                      | "english"
+                      | "hinglish",
+                  })
+                }
+                className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+              >
+                <option value="hindi">Hindi (Devanagari)</option>
+                <option value="hinglish">Hinglish (Conversational)</option>
+                <option value="english">English</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[10px] text-zinc-400">
+              {status.providerStatuses.find(
+                (p) => p.provider === status.narrationSettings?.defaultProvider
+              )?.reason ||
+                status.providerStatuses.find(
+                  (p) => p.provider === status.narrationSettings?.defaultProvider
+                )?.licensingNotice}
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleAuditionProvider()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/15 px-3 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer disabled:opacity-40"
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              <span>Audition {status.narrationSettings.preferredLanguage.toUpperCase()}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {status?.licensingNotice && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">

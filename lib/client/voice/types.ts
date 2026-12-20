@@ -42,6 +42,7 @@ export interface VoiceSettings {
   ttsProviderPreference: TtsProviderPreference;
   kokoroVoiceId: string | null;
   piperCandidateId: string | null;
+  elevenlabsVoiceId?: string | null;
   audioMastering: boolean;
 }
 

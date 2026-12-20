@@ -298,6 +298,8 @@ export async function startProductionForIdea(
     ideaId: string;
     preset?: RenderPresetId;
     runSynchronously?: boolean;
+    narrationProviderOverride?: "elevenlabs" | "kokoro_local" | "piper_local";
+    narrationVoiceOverride?: string;
   },
   deps: ProductionServiceDeps = {}
 ): Promise<ProductionJob> {
@@ -354,6 +356,8 @@ export async function startProductionForIdea(
     titleLanguage: langStrategy?.titleLanguage,
     descriptionLanguage: langStrategy?.descriptionLanguage,
     languageSelectionReason: langStrategy?.languageSelectionReason,
+    narrationProviderOverride: params.narrationProviderOverride,
+    narrationVoiceOverride: params.narrationVoiceOverride,
     createdAt: nowIso,
     updatedAt: nowIso,
   };

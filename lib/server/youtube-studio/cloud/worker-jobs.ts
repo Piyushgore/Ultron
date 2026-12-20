@@ -26,6 +26,7 @@ import {
   uploadJsonManifestToDrive,
   type DriveConnectionConfig,
 } from "./drive";
+import { getStudioNarrationSettings } from "../voice/studio-narration-settings";
 import type { GitHubOidcClaims } from "./github-oidc";
 import type { ProductionWorkerProvider } from "./worker-provider";
 
@@ -265,6 +266,15 @@ export async function claimCloudProductionJob(params: {
   await saveProductionJob(claimed, params.storeDeps);
 
   const driveConfig = await (params.readDrive ?? readDriveConfig)();
+  const narrationSettings = await getStudioNarrationSettings().catch(() => null);
+  const effectiveProvider =
+    claimed.narrationProviderOverride ||
+    narrationSettings?.defaultProvider ||
+    "elevenlabs";
+  const effectiveVoiceId =
+    claimed.narrationVoiceOverride ||
+    narrationSettings?.voiceByProvider?.[effectiveProvider] ||
+    undefined;
   const presetSpec = resolvePresetDimensions(
     claimed.preset,
     claimed.aspectRatio
@@ -281,6 +291,8 @@ export async function claimCloudProductionJob(params: {
       presetSpec,
       script: claimed.script,
       soundDesignPlan: claimed.soundDesignPlan || null,
+      narrationProvider: effectiveProvider,
+      narrationVoiceId: effectiveVoiceId,
       languageStrategy: {
         narrationLanguage: claimed.narrationLanguage || "english",
         subtitleLanguage: claimed.subtitleLanguage || "english",

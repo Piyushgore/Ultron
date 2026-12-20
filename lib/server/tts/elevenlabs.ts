@@ -27,11 +27,15 @@ export async function checkElevenLabsEntitlement(
         voiceLabel: "ElevenLabs (TTS-Scoped Key)",
       };
     }
+    const invalidKey =
+      subText.includes("invalid_api_key") ||
+      subText.includes("API key ID used as API key");
     return {
       available: false,
       provider: "elevenlabs" as const,
-      reason:
-        subRes.status === 401 || subRes.status === 403
+      reason: invalidKey
+        ? "ELEVENLABS_API_KEY is invalid (use the sk_... secret, not the Key ID)."
+        : subRes.status === 401 || subRes.status === 403
           ? "ElevenLabs API key is invalid or unauthorized."
           : `ElevenLabs subscription check returned HTTP ${subRes.status}.`,
     };

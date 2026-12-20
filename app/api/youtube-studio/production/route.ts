@@ -68,7 +68,23 @@ export async function POST(request: Request) {
         );
       }
       const preset = body?.preset as RenderPresetId | undefined;
-      const job = await startProductionForIdea({ ideaId, preset });
+      const narrationProviderOverride =
+        body?.narrationProviderOverride === "elevenlabs" ||
+        body?.narrationProviderOverride === "kokoro_local" ||
+        body?.narrationProviderOverride === "piper_local"
+          ? body.narrationProviderOverride
+          : undefined;
+      const narrationVoiceOverride =
+        typeof body?.narrationVoiceOverride === "string" &&
+        body.narrationVoiceOverride.trim()
+          ? body.narrationVoiceOverride.trim()
+          : undefined;
+      const job = await startProductionForIdea({
+        ideaId,
+        preset,
+        narrationProviderOverride,
+        narrationVoiceOverride,
+      });
       const jobs = await listProductionJobs();
       return NextResponse.json({ job, jobs }, { status: 200 });
     }

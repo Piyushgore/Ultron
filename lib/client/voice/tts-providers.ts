@@ -2,12 +2,14 @@ import {
   APPROVED_KOKORO_WEB_VOICES,
   isKokoroWebSupported,
 } from "./kokoro-web";
+import { VOICE_PROVIDER_REGISTRY } from "@/lib/voice/provider-registry";
 
 export type TtsProviderId =
   | "kokoro_local"
   | "kokoro_web"
   | "piper_local"
   | "elevenlabs"
+  | "browser_native"
   | "browser_fallback";
 export type TtsProviderPreference = "auto" | TtsProviderId;
 
@@ -109,9 +111,18 @@ function splitLongSentence(sentence: string, maxChunkLength: number): string[] {
   return parts;
 }
 
+export function isBrowserSpeechSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.speechSynthesis !== "undefined" &&
+    typeof SpeechSynthesisUtterance !== "undefined"
+  );
+}
+
 export async function probeTtsProviders(
   fetchFn: typeof fetch = fetch,
-  kokoroWebSupported: boolean = isKokoroWebSupported()
+  kokoroWebSupported: boolean = isKokoroWebSupported(),
+  browserSpeechSupported: boolean = isBrowserSpeechSupported()
 ): Promise<TtsProviderStatus[]> {
   const [kokoroRes, piperRes, elevenRes] = await Promise.all([
     fetchFn("/api/tts/kokoro", { method: "GET", cache: "no-store" })
@@ -185,11 +196,15 @@ export async function probeTtsProviders(
   };
 
   const browserStatus: TtsProviderStatus = {
-    provider: "browser_fallback",
-    available: false,
-    label: "Browser Fallback (Disabled)",
-    voiceLabel: "Disabled",
-    reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
+    provider: "browser_native",
+    available: browserSpeechSupported,
+    label: VOICE_PROVIDER_REGISTRY.browser_native.label,
+    voiceLabel: browserSpeechSupported
+      ? "Browser SpeechSynthesis"
+      : "Unavailable",
+    reason: browserSpeechSupported
+      ? undefined
+      : "Browser SpeechSynthesis is not supported in this environment.",
   };
 
   return [
@@ -205,11 +220,13 @@ export function selectActiveTtsProvider(
   statuses: TtsProviderStatus[],
   preference: TtsProviderPreference = "auto"
 ): TtsProviderStatus | null {
-  if (preference !== "auto" && preference !== "browser_fallback") {
+  const normalizedPref =
+    preference === "browser_fallback" ? "browser_native" : preference;
+  if (normalizedPref !== "auto") {
     const preferred = statuses.find(
-      (item) => item.provider === preference && item.available
+      (item) => item.provider === normalizedPref && item.available
     );
-    if (preferred) return preferred;
+    return preferred ?? null;
   }
 
   const priority: TtsProviderId[] = [
@@ -217,6 +234,7 @@ export function selectActiveTtsProvider(
     "kokoro_web",
     "piper_local",
     "elevenlabs",
+    "browser_native",
   ];
   for (const id of priority) {
     const match = statuses.find((item) => item.provider === id && item.available);
@@ -247,6 +265,7 @@ export async function synthesizeRemoteAudioBlob(
   options?: {
     kokoroVoice?: string | null;
     candidateId?: string | null;
+    elevenlabsVoiceId?: string | null;
     mastering?: boolean;
   }
 ): Promise<Blob> {
@@ -270,7 +289,11 @@ export async function synthesizeRemoteAudioBlob(
             candidateId: options?.candidateId || undefined,
             mastering: options?.mastering ?? true,
           }
-        : { text, rate };
+        : {
+            text,
+            rate,
+            voiceId: options?.elevenlabsVoiceId || undefined,
+          };
   const res = await fetchFn(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

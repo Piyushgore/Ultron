@@ -230,6 +230,8 @@ export interface ProductionJob {
   videoRef?: string;
   qualityReport?: QualityReport;
   narrationProviderUsed?: "elevenlabs" | "kokoro_local" | "piper_local";
+  narrationProviderOverride?: "elevenlabs" | "kokoro_local" | "piper_local";
+  narrationVoiceOverride?: string;
   // Cloud worker & Drive metadata (Phase 3 Web-First Cloud Upgrade)
   workerMode?: "local" | "github_actions";
   githubRunId?: number;

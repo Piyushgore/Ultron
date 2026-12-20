@@ -87,9 +87,15 @@ export async function POST(request: Request) {
       .trim()
       .slice(0, 1200);
 
-    const candidateVoices = Array.from(
-      new Set([...(voiceId ? [voiceId] : []), ...PREMADE_FALLBACK_VOICES])
-    );
+    const requestedVoiceId =
+      typeof body?.voiceId === "string" && body.voiceId.trim()
+        ? body.voiceId.trim()
+        : null;
+    const candidateVoices = requestedVoiceId
+      ? [requestedVoiceId]
+      : Array.from(
+          new Set([...(voiceId ? [voiceId] : []), ...PREMADE_FALLBACK_VOICES])
+        );
 
     let lastStatus = 502;
     let lastError = "ElevenLabs TTS failed";

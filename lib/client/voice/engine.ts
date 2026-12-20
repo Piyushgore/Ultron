@@ -281,8 +281,11 @@ export class UltronVoiceEngine {
   async refreshTtsProviders(): Promise<TtsProviderStatus[]> {
     const kokoroWebOk =
       this.env.kokoroWebSupported ?? isKokoroWebSupported();
+    const browserSpeechOk = Boolean(
+      this.env.speechSynthesis && this.env.SpeechSynthesisUtterance
+    );
     const statuses = this.env.fetchFn
-      ? await probeTtsProviders(this.env.fetchFn, kokoroWebOk)
+      ? await probeTtsProviders(this.env.fetchFn, kokoroWebOk, browserSpeechOk)
       : [
           {
             provider: "kokoro_local" as const,
@@ -307,11 +310,13 @@ export class UltronVoiceEngine {
             reason: "Network fetch unavailable.",
           },
           {
-            provider: "browser_fallback" as const,
-            available: false,
-            label: "Browser Fallback (Disabled)",
-            voiceLabel: "Disabled",
-            reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
+            provider: "browser_native" as const,
+            available: browserSpeechOk,
+            label: "Browser Speech Synthesis",
+            voiceLabel: browserSpeechOk ? "Browser SpeechSynthesis" : "Unavailable",
+            reason: browserSpeechOk
+              ? undefined
+              : "Browser SpeechSynthesis is unavailable.",
           },
         ];
 
@@ -934,7 +939,15 @@ export class UltronVoiceEngine {
       return;
     }
 
-    // Never fall back to browser SpeechSynthesis voice
+    if (
+      active?.provider === "browser_native" &&
+      this.env.speechSynthesis &&
+      this.env.SpeechSynthesisUtterance
+    ) {
+      this.speakWithBrowserSynthesis(spokenText, false);
+      return;
+    }
+
     this.currentSpokenText = "";
     if (this.snapshot.continuousActive) {
       this.startRecognitionSession({ mode: "continuous" });
@@ -943,7 +956,7 @@ export class UltronVoiceEngine {
         state: "IDLE",
         error:
           this.snapshot.ttsAvailabilityReason ||
-          "Neural TTS is unavailable; text response remains in chat.",
+          "Selected TTS provider is unavailable; text response remains in chat.",
       });
     }
   }
@@ -992,6 +1005,7 @@ export class UltronVoiceEngine {
                 {
                   kokoroVoice: this.snapshot.settings.kokoroVoiceId,
                   candidateId,
+                  elevenlabsVoiceId: this.snapshot.settings.elevenlabsVoiceId,
                   mastering: this.snapshot.settings.audioMastering,
                 }
               );

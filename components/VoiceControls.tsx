@@ -14,6 +14,7 @@ import {
 import { useState } from "react";
 import type { TtsProviderPreference } from "@/lib/client/voice/tts-providers";
 import type { VoiceEngineSnapshot, VoiceSettings } from "@/lib/client/voice/types";
+import { VOICE_PROVIDER_REGISTRY } from "@/lib/voice/provider-registry";
 
 export function VoiceStatusBar(props: {
   snapshot: VoiceEngineSnapshot;
@@ -171,10 +172,12 @@ export function VoiceStatusBar(props: {
                 : snapshot.activeTtsProvider === "kokoro_web"
                   ? "Kokoro Browser ONNX"
                   : snapshot.activeTtsProvider === "piper_local"
-                    ? "Piper Fallback"
+                    ? "Piper Local"
                     : snapshot.activeTtsProvider === "elevenlabs"
                       ? "ElevenLabs"
-                      : "Unavailable"}
+                      : snapshot.activeTtsProvider === "browser_native"
+                        ? "Browser Speech"
+                        : "Unavailable"}
               )
             </span>
           )}
@@ -218,12 +221,14 @@ export function VoiceStatusBar(props: {
                 {snapshot.activeTtsProvider === "kokoro_local"
                   ? "Kokoro ONNX (Local)"
                   : snapshot.activeTtsProvider === "kokoro_web"
-                    ? "Kokoro ONNX (Cloud/Browser)"
+                    ? "Kokoro ONNX (Browser WASM)"
                     : snapshot.activeTtsProvider === "piper_local"
-                      ? "Local Neural (Piper)"
+                      ? "Piper TTS (Local)"
                       : snapshot.activeTtsProvider === "elevenlabs"
                         ? "ElevenLabs (Free Quota)"
-                        : "Unavailable"}
+                        : snapshot.activeTtsProvider === "browser_native"
+                          ? "Browser Speech Synthesis"
+                          : "Unavailable"}
               </span>
             </div>
             {snapshot.ttsAvailabilityReason && (
@@ -231,11 +236,17 @@ export function VoiceStatusBar(props: {
                 {snapshot.ttsAvailabilityReason}
               </p>
             )}
+            {snapshot.activeTtsProvider &&
+              snapshot.activeTtsProvider !== "browser_fallback" && (
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  {VOICE_PROVIDER_REGISTRY[snapshot.activeTtsProvider].licensingNotice}
+                </p>
+              )}
           </div>
 
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-zinc-400">TTS Provider</span>
+              <span className="text-[11px] text-zinc-400">Assistant TTS Provider</span>
               <select
                 value={snapshot.settings.ttsProviderPreference}
                 onChange={(e) =>
@@ -245,16 +256,65 @@ export function VoiceStatusBar(props: {
                 }
                 className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
               >
-                <option value="auto">Auto (Best Free Neural)</option>
+                <option value="auto">Auto (Best Available)</option>
                 {snapshot.ttsProviders
                   .filter((p) => p.provider !== "browser_fallback")
                   .map((p) => (
-                    <option key={p.provider} value={p.provider} disabled={!p.available}>
+                    <option key={p.provider} value={p.provider}>
                       {p.label} {p.available ? "" : "(Unavailable)"}
                     </option>
                   ))}
               </select>
             </label>
+
+            {(snapshot.settings.ttsProviderPreference === "elevenlabs" ||
+              snapshot.activeTtsProvider === "elevenlabs") && (
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-zinc-400">
+                  ElevenLabs Assistant Voice
+                </span>
+                <select
+                  value={
+                    snapshot.settings.elevenlabsVoiceId ||
+                    VOICE_PROVIDER_REGISTRY.elevenlabs.defaultVoiceId
+                  }
+                  onChange={(e) =>
+                    onUpdateSettings({ elevenlabsVoiceId: e.target.value })
+                  }
+                  className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+                >
+                  {VOICE_PROVIDER_REGISTRY.elevenlabs.voices.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {(snapshot.settings.ttsProviderPreference === "browser_native" ||
+              snapshot.activeTtsProvider === "browser_native") &&
+              snapshot.voices.length > 0 && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-zinc-400">
+                    Browser Voice
+                  </span>
+                  <select
+                    value={snapshot.settings.voiceURI || ""}
+                    onChange={(e) =>
+                      onUpdateSettings({ voiceURI: e.target.value || null })
+                    }
+                    className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
+                  >
+                    <option value="">System Default (Male Preferred)</option>
+                    {snapshot.voices.map((bv) => (
+                      <option key={bv.voiceURI} value={bv.voiceURI}>
+                        {bv.name} ({bv.lang})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
             {snapshot.kokoroVoices.length > 0 && (
               <label className="flex flex-col gap-1">

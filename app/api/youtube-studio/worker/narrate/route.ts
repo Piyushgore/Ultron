@@ -5,12 +5,15 @@ import {
   NarrationPausedError,
   synthesizeSceneNarrationElevenLabs,
 } from "@/lib/server/youtube-studio/voice/elevenlabs-studio";
+import { getStudioNarrationSettings } from "@/lib/server/youtube-studio/voice/studio-narration-settings";
 
 export async function POST(request: Request) {
   const auth = await authenticateWorkerRequest<{
     jobId?: string;
     text?: string;
     sceneIndex?: number;
+    provider?: string;
+    voiceId?: string;
   }>(request);
   if (!auth.ok) return auth.response;
 
@@ -49,7 +52,31 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await synthesizeSceneNarrationElevenLabs({ text });
+    const settings = await getStudioNarrationSettings().catch(() => null);
+    const selectedProvider =
+      auth.body.provider ||
+      job.narrationProviderOverride ||
+      settings?.defaultProvider ||
+      "elevenlabs";
+
+    if (selectedProvider !== "elevenlabs") {
+      return NextResponse.json(
+        {
+          error: `Selected narration provider '${selectedProvider}' is a local-only runtime and cannot run on cloud workers without local installation. Automatic fallback is disabled; switch provider to ElevenLabs or run locally.`,
+          code: "PROVIDER_UNAVAILABLE_ON_CLOUD",
+          pauseJob: true,
+        },
+        { status: 402 }
+      );
+    }
+
+    const result = await synthesizeSceneNarrationElevenLabs({
+      text,
+      voiceIdOverride:
+        (typeof auth.body.voiceId === "string" && auth.body.voiceId.trim()) ||
+        job.narrationVoiceOverride ||
+        undefined,
+    });
     return NextResponse.json(result, {
       status: 200,
       headers: { "Cache-Control": "no-store" },
