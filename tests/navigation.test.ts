@@ -39,7 +39,7 @@ test("All primary App Router pages include UltronNav and responsive mobile drawe
   assert.match(navSrc, /aria-current=/);
   assert.match(navSrc, /ULTRON_NAV_ITEMS/);
   assert.match(navSrc, /U\.L\.T\.R\.O\.N/);
-  assert.match(navSrc, /STARK PROTOCOL \/\/ PEACEKEEPER AI/);
+  assert.match(navSrc, /PIYUSH\.OS \/\/ COGNITIVE ENGINE/);
   assert.doesNotMatch(navSrc, /SYBSc CS/);
 
   const swSrc = await fs.readFile(path.join(root, "public/sw.js"), "utf8");

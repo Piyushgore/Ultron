@@ -113,43 +113,65 @@ export function UltronNav(props: {
           onClick={(e) => handleNavClick(e, "/")}
           className="flex items-center gap-3 group shrink-0"
         >
-          <span className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[#ff3046]/60 bg-gradient-to-br from-[#160810] via-[#090a14] to-[#05141d] shadow-[0_0_18px_rgba(255,48,70,0.45),inset_0_0_10px_rgba(0,229,255,0.2)] transition-transform duration-300 group-hover:scale-105">
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-full border border-[#ff3046]/50 bg-[#05060c] shadow-[0_0_20px_rgba(255,48,70,0.38),inset_0_0_12px_rgba(0,229,255,0.16)] transition-all duration-300 group-hover:border-[#00e5ff]/70 group-hover:shadow-[0_0_24px_rgba(0,229,255,0.4)]">
             <svg
               viewBox="0 0 36 36"
-              className="h-6 w-6"
+              className="h-7 w-7"
               fill="none"
               aria-hidden="true"
             >
-              <polygon
-                points="18,2 31,9.5 31,26.5 18,34 5,26.5 5,9.5"
+              <circle
+                cx="18"
+                cy="18"
+                r="15.5"
                 stroke="#00e5ff"
-                strokeOpacity="0.65"
+                strokeOpacity="0.4"
+                strokeWidth="0.8"
+                strokeDasharray="6 3 2 3"
+              />
+              <path
+                d="M18 3.5 A14.5 14.5 0 0 1 32.5 18"
+                stroke="#ff3046"
                 strokeWidth="1.4"
-                fill="rgba(0,229,255,0.06)"
-              />
-              <path
-                d="M10 14.5 L16 17.5 L14 21.5 L9.5 19 Z"
-                fill="#ff3046"
-              />
-              <path
-                d="M26 14.5 L20 17.5 L22 21.5 L26.5 19 Z"
-                fill="#ff3046"
-              />
-              <path
-                d="M13 25.5 L18 28 L23 25.5"
-                stroke="#00e5ff"
-                strokeWidth="1.6"
                 strokeLinecap="round"
               />
-              <circle cx="18" cy="11.5" r="2.1" fill="#00e5ff" />
+              <path
+                d="M18 32.5 A14.5 14.5 0 0 1 3.5 18"
+                stroke="#00e5ff"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r="9.2"
+                stroke="#ffffff"
+                strokeOpacity="0.25"
+                strokeWidth="0.8"
+              />
+              <path
+                d="M18 6.5 V9.5 M18 26.5 V29.5 M6.5 18 H9.5 M26.5 18 H29.5"
+                stroke="#00e5ff"
+                strokeOpacity="0.75"
+                strokeWidth="1"
+                strokeLinecap="round"
+              />
+              <polygon
+                points="18,12.5 22.8,15.25 22.8,20.75 18,23.5 13.2,20.75 13.2,15.25"
+                stroke="#ff3046"
+                strokeWidth="1.2"
+                fill="rgba(255,48,70,0.14)"
+              />
+              <circle cx="18" cy="18" r="2.2" fill="#ff3046" />
+              <circle cx="18" cy="18" r="0.9" fill="#ffffff" />
             </svg>
           </span>
-          <div className="flex flex-col">
+          <div className="flex flex-col leading-tight">
             <span className="font-[family-name:var(--font-orbitron)] text-sm font-extrabold tracking-[0.26em] text-white sm:text-base drop-shadow-[0_0_8px_rgba(255,48,70,0.35)]">
               U.L.T.R.O.N
             </span>
-            <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00e5ff]/85">
-              STARK PROTOCOL // PEACEKEEPER AI
+            <span className="text-[8.5px] sm:text-[9px] font-mono uppercase tracking-[0.14em] text-[#00e5ff]/75">
+              PIYUSH.OS // COGNITIVE ENGINE
             </span>
           </div>
         </Link>
