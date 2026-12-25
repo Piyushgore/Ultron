@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { getPerformanceFeedbackReport } from "../feedback/service";
 import { getYouTubeChannelIntelligence } from "../intelligence";
 import type { YouTubeStudioIntelligenceReport } from "../types";
 import { generateContentPlanIdeas } from "./generator";
@@ -132,6 +133,12 @@ export async function generateContentPlan(
       ? persisted.ideas.filter((i) => i.status !== "planned")
       : persisted.ideas;
 
+  const feedback = await getPerformanceFeedbackReport({
+    getIntelligence: () => Promise.resolve(report),
+    readStrategy: async () => persisted,
+    now: () => now,
+  }).catch(() => null);
+
   const newIdeas = generateContentPlanIdeas({
     report,
     formatScores,
@@ -140,6 +147,7 @@ export async function generateContentPlan(
     existingIdeas: retainedIdeas,
     pillarScores,
     seriesList: activeSeries,
+    feedback,
     now,
   });
 
@@ -312,10 +320,19 @@ export async function generateNextSeriesEpisode(
     throw new Error("Story series not found.");
   }
 
+  const feedback = await getPerformanceFeedbackReport({
+    getIntelligence: () => Promise.resolve(report),
+    readStrategy: async () => persisted,
+    now: () => now,
+  }).catch(() => null);
+  const seriesReport =
+    feedback?.seriesReports.find((r) => r.seriesId === seriesId) ?? null;
+
   const { idea, updatedSeries } = buildNextEpisodeIdea({
     series: targetSeries,
     report,
     existingIdeas: persisted.ideas,
+    seriesReport,
     now,
   });
 

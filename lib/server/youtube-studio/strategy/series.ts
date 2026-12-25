@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { SeriesPerformanceReport } from "../feedback/types";
 import { selectOptimalLanguage } from "../language";
 import type { YouTubeStudioIntelligenceReport } from "../types";
 import type {
@@ -137,9 +138,10 @@ export function buildNextEpisodeIdea(params: {
   series: StorySeries;
   report: YouTubeStudioIntelligenceReport;
   existingIdeas: ContentIdea[];
+  seriesReport?: SeriesPerformanceReport | null;
   now: Date;
 }): { idea: ContentIdea; updatedSeries: StorySeries } {
-  const { series, existingIdeas, now } = params;
+  const { series, existingIdeas, seriesReport, now } = params;
   const iso = now.toISOString();
 
   // Never generate Part N+1 without inspecting existing episodes and plot state
@@ -246,6 +248,11 @@ export function buildNextEpisodeIdea(params: {
       `Plot state: ${series.currentPlotPosition}`,
       ...(series.previousEpisodeSummary
         ? [`Previous episode: ${series.previousEpisodeSummary}`]
+        : []),
+      ...(seriesReport
+        ? [
+            `Series telemetry: ${seriesReport.publishedCount} published episode(s), ${seriesReport.totalViews} total views, recommendation: ${seriesReport.recommendation} (${seriesReport.recommendationReason})`,
+          ]
         : []),
     ],
     expectedDifficulty: "medium",

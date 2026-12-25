@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { UltronNav } from "@/components/UltronNav";
 import { YouTubeProductionPanel } from "@/components/YouTubeProductionPanel";
+import { YouTubePerformanceFeedbackPanel } from "@/components/YouTubePerformanceFeedbackPanel";
 import { YouTubeStrategistPanel } from "@/components/YouTubeStrategistPanel";
 import { YouTubeStudioVoicePanel } from "@/components/YouTubeStudioVoicePanel";
 import type { GoogleStatus } from "@/lib/types";
@@ -296,6 +297,7 @@ export default function YouTubeStudioPage() {
         )}
 
         <YouTubeStrategistPanel />
+        <YouTubePerformanceFeedbackPanel />
         <YouTubeStudioVoicePanel />
         <YouTubeProductionPanel />
 

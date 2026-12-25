@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { selectOptimalLanguage, type LanguageStrategy } from "../language";
 import type { YouTubeStudioIntelligenceReport } from "../types";
+import type { PerformanceFeedbackReport } from "../feedback/types";
 import { PILLAR_STORY_SEEDS, type PillarStorySeed } from "./pillar-stories";
 import { STRATEGY_FORMAT_META } from "./scoring";
 import { buildNextEpisodeIdea } from "./series";
@@ -191,10 +192,11 @@ function buildIdeaFromPillarSeed(params: {
   rank: number;
   isExperiment: boolean;
   report: YouTubeStudioIntelligenceReport;
+  feedback?: PerformanceFeedbackReport | null;
   nowIso: string;
   now: Date;
 }): ContentIdea | null {
-  const { seed, rank, isExperiment, report, nowIso, now } = params;
+  const { seed, rank, isExperiment, report, feedback, nowIso, now } = params;
   const verification = verifyStoryResearch({
     pillar: seed.pillar,
     title: seed.title,
@@ -213,6 +215,18 @@ function buildIdeaFromPillarSeed(params: {
     isExperiment,
   });
 
+  const applicableRecs = (feedback?.recommendations || [])
+    .filter(
+      (r) =>
+        r.targetArea === "hook" ||
+        r.targetArea === "pacing" ||
+        r.targetArea === "pillar_allocation"
+    )
+    .slice(0, 2);
+  const learningNotes = applicableRecs.map(
+    (r) => `Learning insight (${r.confidence}, n=${r.sampleSize}): ${r.action}`
+  );
+
   return {
     id: `idea-${crypto.randomUUID().slice(0, 8)}`,
     title: seed.title,
@@ -225,10 +239,11 @@ function buildIdeaFromPillarSeed(params: {
     creativeDirection: `${seed.openingHook} ${seed.narrativeArc.development}`,
     whySelected: isExperiment
       ? `Controlled exploration slot in '${seed.pillar}' to diversify channel storytelling.`
-      : `Selected for '${seed.pillar}' pillar based on story-first hook, verification status (${verification.status}), and channel performance signals.`,
+      : `Selected for '${seed.pillar}' pillar based on story-first hook, verification status (${verification.status}), and historical performance signals.`,
     supportingEvidence: [
       ...verification.notes,
       ...verification.references.map((r) => `${r.sourceName}: ${r.url}`),
+      ...learningNotes,
     ],
     expectedDifficulty: "medium",
     confidenceScore: verification.status === "verified" ? 0.82 : 0.72,
@@ -253,7 +268,10 @@ function buildIdeaFromPillarSeed(params: {
       format: seed.preferredFormat,
       topic: seed.topic,
       durationSeconds: seed.durationSeconds,
-      hookStyle: seed.openingHook,
+      hookStyle:
+        applicableRecs[0]
+          ? `${seed.openingHook} [Apply: ${applicableRecs[0].title}]`
+          : seed.openingHook,
       visualStyle: `9:16 portrait animated storytelling with ${seed.characterId} in ${seed.environmentSetting}.`,
       languageStrategy,
     }),
@@ -270,6 +288,7 @@ export function generateContentPlanIdeas(params: {
   existingIdeas: ContentIdea[];
   pillarScores?: PillarScore[];
   seriesList?: StorySeries[];
+  feedback?: PerformanceFeedbackReport | null;
   now?: Date;
 }): ContentIdea[] {
   const now = params.now ?? new Date();
@@ -290,11 +309,16 @@ export function generateContentPlanIdeas(params: {
   ) {
     for (const s of params.seriesList) {
       if (generated.length >= planSize) break;
+      const sr = params.feedback?.seriesReports.find((r) => r.seriesId === s.id);
+      if (sr && (sr.recommendation === "pause" || sr.recommendation === "conclude")) {
+        continue;
+      }
       try {
         const { idea } = buildNextEpisodeIdea({
           series: s,
           report: params.report,
           existingIdeas: [...params.existingIdeas, ...generated],
+          seriesReport: sr,
           now,
         });
         if (!isNearDuplicateConcept(`${idea.title} ${idea.concept}`, seenConcepts)) {
@@ -308,13 +332,20 @@ export function generateContentPlanIdeas(params: {
     }
   }
 
-  // 2. Fill story-first ideas across enabled pillars weighted by pillarScores
-  const orderedPillars =
+  // 2. Fill story-first ideas across enabled pillars weighted by feedback + pillarScores
+  const feedbackTopPillars = (params.feedback?.pillarInsights || [])
+    .filter((pi) => pi.sampleCount >= (params.feedback?.config.minSampleForLearning ?? 3))
+    .map((pi) => pi.key as ContentPillarId)
+    .filter((p) => enabledPillars.includes(p));
+  const baseOrdered =
     params.pillarScores && params.pillarScores.length > 0
       ? params.pillarScores
           .map((ps) => ps.pillar)
           .filter((p) => enabledPillars.includes(p))
       : enabledPillars;
+  const orderedPillars = Array.from(
+    new Set([...feedbackTopPillars, ...baseOrdered])
+  );
 
   for (let pIdx = 0; pIdx < orderedPillars.length && generated.length < planSize; pIdx++) {
     const pillar = orderedPillars[pIdx];
@@ -329,6 +360,7 @@ export function generateContentPlanIdeas(params: {
         rank: generated.length + 1,
         isExperiment: pIdx >= Math.max(1, orderedPillars.length - 2),
         report: params.report,
+        feedback: params.feedback,
         nowIso,
         now,
       });
