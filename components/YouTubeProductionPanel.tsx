@@ -25,6 +25,7 @@ import type {
   ContentPlanState,
 } from "@/lib/server/youtube-studio/strategy/types";
 import type {
+  CaptionMode,
   ProductionJob,
   RenderPresetId,
 } from "@/lib/server/youtube-studio/production/types";
@@ -81,6 +82,15 @@ export function YouTubeProductionPanel() {
   const [presetByIdea, setPresetByIdea] = useState<Record<string, RenderPresetId>>(
     {}
   );
+  const [defaultCaptionMode, setDefaultCaptionMode] = useState<CaptionMode>(() => {
+    if (typeof window === "undefined") return "word_by_word";
+    return window.localStorage.getItem("ultron_studio_caption_mode") === "none"
+      ? "none"
+      : "word_by_word";
+  });
+  const [captionModeByIdea, setCaptionModeByIdea] = useState<
+    Record<string, CaptionMode>
+  >({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
@@ -617,8 +627,14 @@ export function YouTubeProductionPanel() {
         ) : (
           <div className="space-y-2">
             {approvedIdeas.map((idea) => {
-              const defaultPreset: RenderPresetId =
-                presetByIdea[idea.id] || "preview_480p";
+              const isPortraitShort =
+                idea.format === "3d_animated_short" ||
+                idea.productionBrief.targetAspectRatio === "9:16";
+              const defaultPreset: RenderPresetId = isPortraitShort
+                ? "final_shorts_1080x1920"
+                : presetByIdea[idea.id] || "final_landscape_1920x1080";
+              const captionMode: CaptionMode =
+                captionModeByIdea[idea.id] || defaultCaptionMode;
               const isRunning = jobs.some(
                 (j) => j.ideaId === idea.id && ACTIVE_STATES.has(j.status)
               );
@@ -632,31 +648,58 @@ export function YouTubeProductionPanel() {
                       {idea.title}
                     </div>
                     <div className="text-[11px] text-zinc-400">
-                      {idea.format} &bull; {idea.productionBrief.targetAspectRatio}{" "}
+                      {idea.format} &bull; {isPortraitShort ? "9:16 (1080×1920)" : idea.productionBrief.targetAspectRatio}{" "}
                       &bull; {idea.suggestedDurationSeconds}s
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <select
+                      aria-label="Caption Mode"
+                      value={captionMode}
+                      onChange={(e) => {
+                        const mode = e.target.value as CaptionMode;
+                        setDefaultCaptionMode(mode);
+                        if (typeof window !== "undefined") {
+                          window.localStorage.setItem(
+                            "ultron_studio_caption_mode",
+                            mode
+                          );
+                        }
+                        setCaptionModeByIdea((prev) => ({
+                          ...prev,
+                          [idea.id]: mode,
+                        }));
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1 text-[11px] text-zinc-200"
+                    >
+                      <option value="word_by_word">
+                        Word-by-word captions (Default)
+                      </option>
+                      <option value="none">No captions</option>
+                    </select>
+                    <select
                       value={defaultPreset}
+                      disabled={isPortraitShort}
                       onChange={(e) =>
                         setPresetByIdea((prev) => ({
                           ...prev,
                           [idea.id]: e.target.value as RenderPresetId,
                         }))
                       }
-                      className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1 text-[11px] text-zinc-200"
+                      className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1 text-[11px] text-zinc-200 disabled:opacity-80"
                     >
-                      <option value="preview_480p">Preview (480p CPU-Friendly)</option>
-                      <option value="low_mem_720p">Low-Memory HD (720p)</option>
-                      {idea.productionBrief.targetAspectRatio === "9:16" ? (
+                      {isPortraitShort ? (
                         <option value="final_shorts_1080x1920">
-                          Final Shorts (1080x1920, 30 FPS)
+                          Shorts Portrait (1080×1920, 30 FPS)
                         </option>
                       ) : (
-                        <option value="final_landscape_1920x1080">
-                          Final Landscape (1920x1080, 30 FPS)
-                        </option>
+                        <>
+                          <option value="final_landscape_1920x1080">
+                            Final Landscape (1920×1080, 30 FPS)
+                          </option>
+                          <option value="low_mem_720p">Low-Memory HD (720p)</option>
+                          <option value="preview_480p">Preview (480p CPU-Friendly)</option>
+                        </>
                       )}
                     </select>
                     <button
@@ -667,6 +710,7 @@ export function YouTubeProductionPanel() {
                           action: "start",
                           ideaId: idea.id,
                           preset: defaultPreset,
+                          captionMode,
                         })
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[#ff3046]/50 bg-[#ff3046]/15 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-[#ff3046]/25 cursor-pointer disabled:opacity-40"
@@ -730,6 +774,22 @@ export function YouTubeProductionPanel() {
                         <span className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300">
                           <Music2 className="h-3 w-3 text-amber-300" />
                           <span>{job.soundDesignPlan.ambientBed}</span>
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                        {job.captionMode === "none" ? "No captions" : "Word-by-word captions"}
+                      </span>
+                      {job.qualityReport?.status && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${
+                            job.qualityReport.status === "PASSED"
+                              ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                              : job.qualityReport.status === "PASSED_WITH_WARNINGS"
+                                ? "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                                : "border-rose-400/40 bg-rose-400/10 text-rose-300"
+                          }`}
+                        >
+                          QA: {job.qualityReport.status}
                         </span>
                       )}
                     </div>

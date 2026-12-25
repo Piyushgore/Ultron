@@ -20,6 +20,24 @@ export type ProductionJobStatus =
   | "CANCELLED"
   | "PAUSED";
 
+export type CaptionMode = "word_by_word" | "none";
+
+export type VisualSubjectCategory =
+  | "space"
+  | "ai_tech"
+  | "science"
+  | "history"
+  | "business"
+  | "storytelling"
+  | "abstract";
+
+export type VisualStyle =
+  | "cinematic_environment"
+  | "technical_diagram"
+  | "historical_scene"
+  | "data_visualization"
+  | "presenter_callout";
+
 export type RenderPresetId =
   | "preview_480p"
   | "low_mem_720p"
@@ -109,6 +127,10 @@ export interface ProductionScene {
     | "static_focus";
   visualDescription: string;
   visualPurpose?: string;
+  visualSubject?: VisualSubjectCategory;
+  visualStyle?: VisualStyle;
+  showPresenter?: boolean;
+  assetIds?: string[];
   onScreenText?: string;
   animationTemplate?: AnimationTemplateId;
   characterId?: string;
@@ -138,6 +160,13 @@ export interface ProductionScript {
   totalEstimatedSeconds: number;
   factualNotes: string[];
   editedByUser?: boolean;
+  storyboardSummary?: string;
+  assetContinuityMap?: Record<string, string[]>;
+  languageValidation?: {
+    valid: boolean;
+    targetLanguage: ContentLanguage;
+    issues: string[];
+  };
 }
 
 export interface QualityCheckItem {
@@ -148,6 +177,8 @@ export interface QualityCheckItem {
 
 export interface QualityReport {
   overallPassed: boolean;
+  status?: "PASSED" | "PASSED_WITH_WARNINGS" | "FAILED";
+  captionMode?: CaptionMode;
   qualityScore?: number; // 0-100
   scoreReasons?: string[];
   checkedAt: string;
@@ -157,6 +188,9 @@ export interface QualityReport {
   fps: number | null;
   hasAudioStream: boolean;
   blackFrameDetected: boolean | null;
+  frozenFrameDetected?: boolean | null;
+  captionClippingDetected?: boolean | null;
+  assetIntegrityValid?: boolean | null;
   clippingDetected: boolean | null;
   unexpectedSilenceDetected?: boolean | null;
   subtitleTimingValid?: boolean | null;
@@ -269,6 +303,7 @@ export interface ProductionJob {
   titleLanguage?: ContentLanguage;
   descriptionLanguage?: ContentLanguage;
   languageSelectionReason?: string;
+  captionMode?: CaptionMode;
   soundDesignPlan?: SoundDesignPlan;
   metadataPackage?: YouTubeMetadataPackage;
   publishing?: PublishingRecord;
@@ -328,13 +363,9 @@ export function resolvePresetDimensions(
   aspectRatio: "9:16" | "16:9"
 ): RenderPresetSpec {
   const base = RENDER_PRESETS[presetId];
+  // Phase 7 invariant: ALL 9:16 Shorts MUST render at strict 1080x1920, 30 FPS.
+  // Never downgrade Shorts to 480x854 or 720x1280.
   if (aspectRatio === "9:16") {
-    if (presetId === "preview_480p") {
-      return { ...base, width: 480, height: 854, fps: 30 };
-    }
-    if (presetId === "low_mem_720p") {
-      return { ...base, width: 720, height: 1280, fps: 30 };
-    }
     return RENDER_PRESETS.final_shorts_1080x1920;
   }
   if (presetId === "preview_480p") {
@@ -344,4 +375,19 @@ export function resolvePresetDimensions(
     return { ...base, width: 1280, height: 720, fps: 30 };
   }
   return RENDER_PRESETS.final_landscape_1920x1080;
+}
+
+export function assertShortsPortraitSpec(spec: {
+  width: number;
+  height: number;
+  fps: number;
+}): void {
+  if (spec.width !== 1080 || spec.height !== 1920) {
+    throw new Error(
+      `Shorts output must be 1080x1920 portrait; got ${spec.width}x${spec.height}.`
+    );
+  }
+  if (spec.fps < 30) {
+    throw new Error(`Shorts output must be at least 30 FPS; got ${spec.fps}.`);
+  }
 }

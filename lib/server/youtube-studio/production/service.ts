@@ -40,6 +40,7 @@ import {
 import { writeJobSubtitles } from "./subtitles";
 import {
   resolvePresetDimensions,
+  type CaptionMode,
   type ProductionJob,
   type ProductionScript,
   type RenderPresetId,
@@ -297,6 +298,7 @@ export async function startProductionForIdea(
   params: {
     ideaId: string;
     preset?: RenderPresetId;
+    captionMode?: CaptionMode;
     runSynchronously?: boolean;
     narrationProviderOverride?:
       | "elevenlabs"
@@ -332,15 +334,18 @@ export async function startProductionForIdea(
     );
   }
 
-  // Phase 6 portrait invariant: new Shorts always use 9:16 1080x1920 30 FPS
+  // Phase 7 portrait invariant: new Shorts ALWAYS use 9:16 1080x1920 30 FPS
   const aspectRatio: "9:16" | "16:9" =
     idea.format === "3d_animated_short" ||
     idea.productionBrief.targetAspectRatio === "9:16"
       ? "9:16"
       : idea.productionBrief.targetAspectRatio;
   const defaultPreset: RenderPresetId =
-    params.preset ??
-    (aspectRatio === "9:16" ? "final_shorts_1080x1920" : "preview_480p");
+    aspectRatio === "9:16"
+      ? "final_shorts_1080x1920"
+      : params.preset ?? "final_landscape_1920x1080";
+  const captionMode: CaptionMode =
+    params.captionMode === "none" ? "none" : "word_by_word";
   const nowIso = nowFn().toISOString();
   const langStrategy = idea.productionBrief.languageStrategy;
   const job: ProductionJob = {
@@ -350,6 +355,7 @@ export async function startProductionForIdea(
     format: idea.format,
     aspectRatio,
     preset: defaultPreset,
+    captionMode,
     status: "QUEUED",
     progressPct: 5,
     currentStageLabel: "Queued for local production",

@@ -4,6 +4,8 @@ import type {
   ProductionScene,
   ProductionScript,
   SceneTransitionType,
+  VisualStyle,
+  VisualSubjectCategory,
 } from "./types";
 
 const ALLOWED_CAMERAS = new Set<ProductionScene["cameraDirection"]>([
@@ -33,6 +35,80 @@ const ALLOWED_CHARACTER_IDS = new Set([
   "mira_analyst",
   "kabir_architect",
 ]);
+
+const ALLOWED_VISUAL_SUBJECTS = new Set<VisualSubjectCategory>([
+  "space",
+  "ai_tech",
+  "science",
+  "history",
+  "business",
+  "storytelling",
+  "abstract",
+]);
+
+const ALLOWED_VISUAL_STYLES = new Set<VisualStyle>([
+  "cinematic_environment",
+  "technical_diagram",
+  "historical_scene",
+  "data_visualization",
+  "presenter_callout",
+]);
+
+function inferVisualSubject(text: string): VisualSubjectCategory {
+  const lower = text.toLowerCase();
+  if (/(space|orbit|voyager|planet|galaxy|moon|mars|satellite|antenna|nasa|isro|अंतरिक्ष|ग्रह|यान्)/.test(lower)) {
+    return "space";
+  }
+  if (/(ai|neural|model|algorithm|gpu|code|server|robot|quantum|cyber|एआई|न्यूरल|कंप्यूटर)/.test(lower)) {
+    return "ai_tech";
+  }
+  if (/(atom|molecule|biology|physics|dna|lab|experiment|science|विज्ञान|अणु|प्रयोग)/.test(lower)) {
+    return "science";
+  }
+  if (/(history|ancient|empire|war|monument|mahabharata|king|century|इतिहास|प्राचीन|महाभारत|सभ्यता)/.test(lower)) {
+    return "history";
+  }
+  if (/(market|revenue|company|startup|economy|finance|business|व्यापार|अर्थव्यवस्था|बाजार)/.test(lower)) {
+    return "business";
+  }
+  return "storytelling";
+}
+
+function defaultEnvironmentForSubject(subject: VisualSubjectCategory): string {
+  switch (subject) {
+    case "space":
+      return "deep_space_orbit";
+    case "ai_tech":
+      return "neural_network_core";
+    case "science":
+      return "quantum_optics_lab";
+    case "history":
+      return "ancient_monument";
+    case "business":
+      return "financial_command_center";
+    case "storytelling":
+      return "cinematic_horizon";
+    default:
+      return "dark_server_corridor";
+  }
+}
+
+function defaultAssetIdsForSubject(subject: VisualSubjectCategory): string[] {
+  switch (subject) {
+    case "space":
+      return ["deep_space_probe", "orbital_trajectory", "starfield_nebula"];
+    case "ai_tech":
+      return ["neural_mesh_nodes", "telemetry_wave", "server_monolith"];
+    case "science":
+      return ["molecular_lattice", "optics_beam", "waveform_scope"];
+    case "history":
+      return ["architectural_pillars", "parchment_timeline", "ember_dust"];
+    case "business":
+      return ["growth_trajectory", "market_grid", "kpi_beacon"];
+    default:
+      return ["cinematic_horizon", "light_rays", "particle_drift"];
+  }
+}
 
 function resolveSafeCharacterId(raw: unknown, fallback = "arav_investigator"): string {
   const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -94,6 +170,27 @@ export function validateProductionScript(
           ? "iris_reveal"
           : "cut";
 
+    const visualSubject: VisualSubjectCategory =
+      sc.visualSubject && ALLOWED_VISUAL_SUBJECTS.has(sc.visualSubject)
+        ? sc.visualSubject
+        : inferVisualSubject(
+            `${sc.title || ""} ${sc.visualDescription || ""} ${narrationText}`
+          );
+    const visualStyle: VisualStyle =
+      sc.visualStyle && ALLOWED_VISUAL_STYLES.has(sc.visualStyle)
+        ? sc.visualStyle
+        : sc.showPresenter
+          ? "presenter_callout"
+          : "cinematic_environment";
+    const showPresenter = Boolean(sc.showPresenter);
+    const environmentSetting = sc.environmentSetting
+      ? String(sc.environmentSetting).trim()
+      : defaultEnvironmentForSubject(visualSubject);
+    const assetIds =
+      Array.isArray(sc.assetIds) && sc.assetIds.length > 0
+        ? sc.assetIds.map((id) => String(id).trim()).filter(Boolean)
+        : defaultAssetIdsForSubject(visualSubject);
+
     return {
       index: idx + 1,
       title: String(sc.title || `Scene ${idx + 1}`).trim(),
@@ -102,16 +199,32 @@ export function validateProductionScript(
       subtitleText: String(sc.subtitleText || narrationText).trim(),
       cameraDirection,
       visualDescription: String(
-        sc.visualDescription || "Procedural 3D visual scene."
+        sc.visualDescription || "Cinematic subject-driven visual scene."
       ).trim(),
       visualPurpose: sc.visualPurpose ? String(sc.visualPurpose).trim() : undefined,
+      visualSubject,
+      visualStyle,
+      showPresenter,
+      assetIds,
       onScreenText: sc.onScreenText ? String(sc.onScreenText).trim() : undefined,
       animationTemplate: sc.animationTemplate,
-      characterId: resolveSafeCharacterId(sc.characterId, defaultCharacterId),
-      characterPosition: normalizeCharacterPosition(sc.characterPosition),
-      characterAction: sc.characterAction ? String(sc.characterAction).trim() : "character_explains",
-      characterExpression: sc.characterExpression ? String(sc.characterExpression).trim() : "focused",
-      environmentSetting: sc.environmentSetting ? String(sc.environmentSetting).trim() : "midnight_city_rooftop",
+      characterId: showPresenter
+        ? resolveSafeCharacterId(sc.characterId, defaultCharacterId)
+        : undefined,
+      characterPosition: showPresenter
+        ? normalizeCharacterPosition(sc.characterPosition)
+        : undefined,
+      characterAction: showPresenter
+        ? sc.characterAction
+          ? String(sc.characterAction).trim()
+          : "character_explains"
+        : undefined,
+      characterExpression: showPresenter
+        ? sc.characterExpression
+          ? String(sc.characterExpression).trim()
+          : "focused"
+        : undefined,
+      environmentSetting,
       environmentProps: Array.isArray(sc.environmentProps)
         ? sc.environmentProps.map((p) => String(p).trim()).filter(Boolean)
         : undefined,
@@ -140,11 +253,27 @@ export function validateProductionScript(
     0
   );
 
+  const assetContinuityMap: Record<string, string[]> = {};
+  for (const sc of scenes) {
+    for (const assetId of sc.assetIds || []) {
+      const list = assetContinuityMap[assetId] ?? [];
+      list.push(`Scene ${sc.index}: ${sc.title}`);
+      assetContinuityMap[assetId] = list;
+    }
+  }
+
   return {
     title: String(input.title || "Untitled Draft").trim(),
     hook: String(input.hook || scenes[0].narrationText).trim(),
     scenes,
     totalEstimatedSeconds,
+    storyboardSummary: scenes
+      .map(
+        (s) =>
+          `S${s.index}[${s.visualSubject}/${s.environmentSetting}${s.showPresenter ? "+presenter" : ""}]`
+      )
+      .join(" -> "),
+    assetContinuityMap,
     factualNotes: Array.isArray(input.factualNotes)
       ? input.factualNotes.map(String)
       : [],

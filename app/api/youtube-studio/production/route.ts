@@ -14,6 +14,7 @@ import {
 import { listProductionJobs } from "@/lib/server/youtube-studio/production/store";
 import { getYouTubePublishingAuthStatus } from "@/lib/server/youtube-studio/publishing/service";
 import type {
+  CaptionMode,
   ProductionScript,
   RenderPresetId,
 } from "@/lib/server/youtube-studio/production/types";
@@ -81,9 +82,12 @@ export async function POST(request: Request) {
         body.narrationVoiceOverride.trim()
           ? body.narrationVoiceOverride.trim()
           : undefined;
+      const captionMode: CaptionMode =
+        body?.captionMode === "none" ? "none" : "word_by_word";
       const job = await startProductionForIdea({
         ideaId,
         preset,
+        captionMode,
         narrationProviderOverride,
         narrationVoiceOverride,
       });

@@ -1,5 +1,6 @@
 import { routeTextTask } from "@/lib/server/ai/router";
 import { selectOptimalLanguage, type LanguageStrategy } from "../language";
+import { enforceScriptLanguageConsistency } from "../language-validator";
 import type { ContentIdea } from "../strategy/types";
 import { validateProductionScript } from "./scene-planner";
 import type {
@@ -169,12 +170,9 @@ function buildDeterministicScript(
         visualPurpose: `${ol.beat} (${ol.emotionalTone})`,
         onScreenText: ol.title,
         animationTemplate: "story_sequence",
-        characterId: ol.characterId || characterId,
-        characterPosition: { x: 0.5, y: 0.74, scale: 1.0, facing: "right" },
-        characterAction: ol.characterAction || "character_explains",
-        characterExpression: ol.characterExpression || "focused",
-        environmentSetting: ol.environmentSetting || "midnight_city_rooftop",
-        environmentProps: ["hologram_console", "floating_data_nodes"],
+        showPresenter: false,
+        environmentSetting: ol.environmentSetting,
+        environmentProps: ["volumetric_light", "floating_data_nodes"],
         cameraMovement: ol.cameraMovement || "dolly_push_in",
         transitionType: ol.transitionType || (idx === 0 ? "iris_reveal" : "cut"),
         continuityTag,
@@ -205,16 +203,12 @@ function buildDeterministicScript(
       narrationText: copy[0].narration,
       subtitleText: copy[0].sub,
       cameraDirection: cameras[0],
-      visualDescription: `Midnight rooftop opening around ${idea.topic} with animated protagonist turning toward glowing anomaly.`,
+      visualDescription: `Cinematic wide opening around ${idea.topic} with atmospheric lighting and focused visual subject.`,
       visualPurpose: "Establish visual curiosity hook in the first 1.5 seconds",
       onScreenText: copy[0].onScreen,
-      animationTemplate: "story_sequence",
-      characterId,
-      characterPosition: { x: 0.48, y: 0.74, scale: 1.0, facing: "right" },
-      characterAction: "protagonist_investigates",
-      characterExpression: "curious",
-      environmentSetting: "midnight_city_rooftop",
-      environmentProps: ["hologram_console", "floating_data_nodes"],
+      animationTemplate: "cinematic_3d_env",
+      showPresenter: false,
+      environmentProps: ["volumetric_light", "floating_data_nodes"],
       cameraMovement: "dolly_push_in",
       transitionType: "iris_reveal",
       continuityTag,
@@ -232,15 +226,11 @@ function buildDeterministicScript(
       narrationText: copy[1].narration,
       subtitleText: copy[1].sub,
       cameraDirection: cameras[1],
-      visualDescription: `Protagonist walks through dark server corridor explaining the core twist of ${idea.topic}.`,
-      visualPurpose: "Sustain momentum with animated character gestures and shifting camera parallax",
+      visualDescription: `Animated technical/story sequence illustrating the core mechanism of ${idea.topic}.`,
+      visualPurpose: "Sustain momentum with subject-driven motion and camera parallax",
       onScreenText: copy[1].onScreen,
-      animationTemplate: "story_sequence",
-      characterId,
-      characterPosition: { x: 0.52, y: 0.74, scale: 1.02, facing: "right" },
-      characterAction: "walking",
-      characterExpression: "focused",
-      environmentSetting: "dark_server_corridor",
+      animationTemplate: "camera_parallax",
+      showPresenter: false,
       environmentProps: ["warning_beacon", "floating_data_nodes"],
       cameraMovement: "tracking_shot",
       transitionType: "whip_pan",
@@ -259,15 +249,11 @@ function buildDeterministicScript(
       narrationText: copy[2].narration,
       subtitleText: copy[2].sub,
       cameraDirection: cameras[2],
-      visualDescription: `Protagonist reacts to the final revelation in glowing lab with dramatic lighting shift.`,
+      visualDescription: `Cinematic payoff reveal of ${idea.topic} with dramatic rim lighting shift.`,
       visualPurpose: "Deliver memorable emotional payoff and loop-ready ending",
       onScreenText: copy[2].onScreen,
       animationTemplate: "object_reveal",
-      characterId,
-      characterPosition: { x: 0.50, y: 0.74, scale: 1.05, facing: "right" },
-      characterAction: "reveal_discovery",
-      characterExpression: "confident",
-      environmentSetting: "glowing_lab",
+      showPresenter: false,
       environmentProps: ["hologram_console", "floating_data_nodes"],
       cameraMovement: "dramatic_zoom_out",
       transitionType: "dip_to_black",
@@ -373,32 +359,42 @@ export async function generateOriginalProductionScript(
         .trim();
       const parsed = JSON.parse(cleaned) as Partial<ProductionScript>;
       if (Array.isArray(parsed.scenes) && parsed.scenes.length >= 2) {
-        const script = validateProductionScript({
-          title: String(parsed.title || idea.title),
-          hook: String(parsed.hook || parsed.scenes[0]?.narrationText || ""),
-          scenes: parsed.scenes,
-          totalEstimatedSeconds: 0,
-          factualNotes: Array.isArray(parsed.factualNotes)
-            ? parsed.factualNotes.map(String)
-            : ["Generated via ULTRON AI router; operator review required."],
-        });
+      const script = validateProductionScript({
+        title: String(parsed.title || idea.title),
+        hook: String(parsed.hook || parsed.scenes[0]?.narrationText || ""),
+        scenes: parsed.scenes,
+        totalEstimatedSeconds: 0,
+        factualNotes: Array.isArray(parsed.factualNotes)
+          ? parsed.factualNotes.map(String)
+          : ["Generated via ULTRON AI router; operator review required."],
+      });
+      const enforced = enforceScriptLanguageConsistency(
+        script,
+        languageStrategy.narrationLanguage
+      );
+      if (enforced.validation.valid) {
         return {
-          script,
+          script: enforced.script,
           researchSummary,
           languageStrategy,
-          soundDesignPlan: buildSoundDesignPlan(script, idea.format),
+          soundDesignPlan: buildSoundDesignPlan(enforced.script, idea.format),
         };
+      }
       }
     }
   } catch {
     // Fall back deterministically if AI output is unavailable or malformed
   }
 
-  const fallbackScript = buildDeterministicScript(idea, languageStrategy);
+  const fallbackRaw = buildDeterministicScript(idea, languageStrategy);
+  const fallbackEnforced = enforceScriptLanguageConsistency(
+    fallbackRaw,
+    languageStrategy.narrationLanguage
+  );
   return {
-    script: fallbackScript,
+    script: fallbackEnforced.script,
     researchSummary,
     languageStrategy,
-    soundDesignPlan: buildSoundDesignPlan(fallbackScript, idea.format),
+    soundDesignPlan: buildSoundDesignPlan(fallbackEnforced.script, idea.format),
   };
 }

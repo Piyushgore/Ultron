@@ -289,6 +289,7 @@ export async function claimCloudProductionJob(params: {
       aspectRatio: claimed.aspectRatio,
       preset: claimed.preset,
       presetSpec,
+      captionMode: claimed.captionMode ?? "word_by_word",
       script: claimed.script,
       soundDesignPlan: claimed.soundDesignPlan || null,
       narrationProvider: effectiveProvider,
