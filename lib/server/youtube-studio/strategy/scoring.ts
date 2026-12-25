@@ -2,12 +2,16 @@ import type {
   YouTubeStudioIntelligenceReport,
   YouTubeVideoComparison,
 } from "../types";
-import type {
-  ConfidenceLevel,
-  FormatScore,
-  StrategyConfig,
-  StrategyFormatId,
-  TopicOpportunity,
+import {
+  ALL_CONTENT_PILLARS,
+  DEFAULT_PILLAR_ALLOCATION,
+  type ConfidenceLevel,
+  type ContentPillarId,
+  type FormatScore,
+  type PillarScore,
+  type StrategyConfig,
+  type StrategyFormatId,
+  type TopicOpportunity,
 } from "./types";
 
 export const STRATEGY_FORMAT_META: Record<
@@ -337,4 +341,159 @@ export function buildRecommendedDirectionSummary(params: {
   }
 
   return `Prioritize ${topFormat?.label || "proven formats"} in ${topTopic?.topic || "top topics"} (score ${topFormat?.score ?? 50}/100, ${topFormat?.confidenceLabel ?? "low"} confidence), balanced with controlled format experiments.`;
+}
+
+export const PILLAR_META: Record<
+  ContentPillarId,
+  { label: string; description: string }
+> = {
+  indian_mythology: {
+    label: "Indian Mythology & Mahabharata",
+    description:
+      "Lesser-known Mahabharata characters, incidents, moral dilemmas, and sourced traditional narratives.",
+  },
+  horror_mystery: {
+    label: "Horror & Mystery",
+    description:
+      "Original psychological horror, supernatural fiction, and suspenseful mystery Shorts.",
+  },
+  unknown_facts: {
+    label: "Unknown Facts",
+    description:
+      "Source-verified science, psychology, space, human body, nature, and technology facts.",
+  },
+  serialized_fiction: {
+    label: "Serialized Fiction",
+    description:
+      "Multi-part original stories with recurring characters, plot continuity, and earned cliffhangers.",
+  },
+  real_life_stories: {
+    label: "Real-Life Stories",
+    description:
+      "Verified historical incidents, survival accounts, and unusual real human-interest events.",
+  },
+};
+
+export function classifyVideoPillar(item: YouTubeVideoComparison): ContentPillarId {
+  const text = `${item.video.title} ${item.video.topic}`.toLowerCase();
+  if (/mahabharat|karna|arjun|krishna|bhishma|drona|gita|mytholog|kurukshetra/.test(text)) {
+    return "indian_mythology";
+  }
+  if (/horror|haunted|ghost|shadow|supernatural|mystery|nightmare|stalker/.test(text)) {
+    return "horror_mystery";
+  }
+  if (/part\s*\d+|episode\s*\d+|ep\s*\d+|series|chapter/.test(text)) {
+    return "serialized_fiction";
+  }
+  if (/surviv|real|histor|expedition|incident|rescue|apollo|titanic/.test(text)) {
+    return "real_life_stories";
+  }
+  return "unknown_facts";
+}
+
+export function scorePillars(
+  report: YouTubeStudioIntelligenceReport,
+  config: StrategyConfig
+): PillarScore[] {
+  const enabledPillars = config.enabledPillars?.length
+    ? config.enabledPillars
+    : [...ALL_CONTENT_PILLARS];
+  const baseAlloc = config.pillarAllocation ?? DEFAULT_PILLAR_ALLOCATION;
+  const grouped = new Map<ContentPillarId, YouTubeVideoComparison[]>();
+  for (const pillar of enabledPillars) {
+    grouped.set(pillar, []);
+  }
+  for (const item of report.videos) {
+    const p = classifyVideoPillar(item);
+    const bucket = grouped.get(p);
+    if (bucket) bucket.push(item);
+  }
+
+  const medianViews = Math.max(1, report.baseline.medianViews || 0);
+  const raw = enabledPillars.map((pillar) => {
+    const items = grouped.get(pillar) || [];
+    const sampleCount = items.length;
+    const avgEngagement = nullableMean(items.map((i) => i.engagementRatePct));
+    const avgRetention = nullableMean(
+      items.map((i) => i.video.averageViewPercentage ?? null)
+    );
+    const avgAvd = nullableMean(
+      items.map((i) => i.video.averageViewDurationSeconds ?? null)
+    );
+    const avgViews = nullableMean(items.map((i) => i.video.views));
+    const deltaPct =
+      avgViews !== null && report.baseline.medianViews > 0
+        ? ((avgViews - medianViews) / medianViews) * 100
+        : 0;
+
+    const missingMetrics: string[] = [];
+    if (avgRetention === null) missingMetrics.push("audienceRetentionPct");
+    if (avgAvd === null) missingMetrics.push("averageViewDurationSeconds");
+    if (!report.connection.analyticsApiReachable) {
+      missingMetrics.push("viewedVsSwipedAway", "returningViewers");
+    }
+
+    const sampleFactor = Math.min(
+      1,
+      sampleCount / Math.max(3, config.minSampleForHighConfidence)
+    );
+    const rawScore = Math.min(
+      100,
+      Math.max(
+        20,
+        50 +
+          deltaPct * 0.25 +
+          (avgRetention !== null ? (avgRetention - 45) * 0.45 : 0) +
+          (avgEngagement !== null ? (avgEngagement - 3) * 2.2 : 0)
+      )
+    );
+    const score = Number((50 + (rawScore - 50) * sampleFactor).toFixed(1));
+    const confidence = Number(
+      Math.min(
+        0.95,
+        0.18 + sampleFactor * 0.55 + (report.connection.analyticsApiReachable ? 0.22 : 0)
+      ).toFixed(2)
+    );
+
+    return {
+      pillar,
+      label: PILLAR_META[pillar].label,
+      sampleCount,
+      score,
+      confidence,
+      confidenceLabel: toConfidenceLabel(confidence),
+      baseWeight: baseAlloc[pillar] ?? 20,
+      avgEngagementRatePct: avgEngagement,
+      avgRetentionPct: avgRetention,
+      avgViewDurationSeconds: avgAvd,
+      missingMetrics,
+    };
+  });
+
+  // Adjust pillar allocation dynamically from performance * confidence while preserving exploration
+  const weighted = raw.map((r) => {
+    const perfMultiplier = 1 + ((r.score - 50) / 100) * r.confidence;
+    return Math.max(5, r.baseWeight * perfMultiplier);
+  });
+  const totalWeight = weighted.reduce((s, w) => s + w, 0) || 1;
+
+  return raw
+    .map((r, idx) => ({
+      pillar: r.pillar,
+      label: r.label,
+      sampleCount: r.sampleCount,
+      score: r.score,
+      confidence: r.confidence,
+      confidenceLabel: r.confidenceLabel,
+      targetAllocationPct: Math.round((weighted[idx] / totalWeight) * 100),
+      avgEngagementRatePct: r.avgEngagementRatePct,
+      avgRetentionPct: r.avgRetentionPct,
+      avgViewDurationSeconds: r.avgViewDurationSeconds,
+      missingMetrics: r.missingMetrics,
+      explanation:
+        r.sampleCount === 0
+          ? `No published ${r.label} videos yet; using configurable initial weight (${r.baseWeight}%) for controlled exploration.`
+          : `${r.sampleCount} video(s), score ${r.score}/100 (${r.confidenceLabel} confidence).${r.avgRetentionPct !== null ? ` Avg retention ${r.avgRetentionPct}%.` : " Retention unavailable (not treated as zero)."}`,
+    }))
+    .sort((a, b) => b.score - a.score);
 }

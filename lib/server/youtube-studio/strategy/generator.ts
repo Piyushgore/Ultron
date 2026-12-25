@@ -1,15 +1,22 @@
 import crypto from "node:crypto";
 import { selectOptimalLanguage, type LanguageStrategy } from "../language";
 import type { YouTubeStudioIntelligenceReport } from "../types";
+import { PILLAR_STORY_SEEDS, type PillarStorySeed } from "./pillar-stories";
 import { STRATEGY_FORMAT_META } from "./scoring";
-import type {
-  ContentIdea,
-  FormatScore,
-  ProductionBrief,
-  StrategyConfig,
-  StrategyFormatId,
-  TopicOpportunity,
+import { buildNextEpisodeIdea } from "./series";
+import {
+  ALL_CONTENT_PILLARS,
+  type ContentIdea,
+  type ContentPillarId,
+  type FormatScore,
+  type PillarScore,
+  type ProductionBrief,
+  type StorySeries,
+  type StrategyConfig,
+  type StrategyFormatId,
+  type TopicOpportunity,
 } from "./types";
+import { verifyStoryResearch } from "./verification";
 
 function tokenizeNormalized(text: string): Set<string> {
   return new Set(
@@ -179,21 +186,165 @@ function buildProductionBrief(params: {
   };
 }
 
+function buildIdeaFromPillarSeed(params: {
+  seed: PillarStorySeed;
+  rank: number;
+  isExperiment: boolean;
+  report: YouTubeStudioIntelligenceReport;
+  nowIso: string;
+  now: Date;
+}): ContentIdea | null {
+  const { seed, rank, isExperiment, report, nowIso, now } = params;
+  const verification = verifyStoryResearch({
+    pillar: seed.pillar,
+    title: seed.title,
+    concept: seed.concept,
+    references: seed.references,
+    now,
+  });
+  if (verification.status === "rejected_insufficient_evidence") {
+    return null;
+  }
+
+  const languageStrategy = selectOptimalLanguage({
+    topic: seed.topic,
+    format: seed.preferredFormat,
+    report,
+    isExperiment,
+  });
+
+  return {
+    id: `idea-${crypto.randomUUID().slice(0, 8)}`,
+    title: seed.title,
+    concept: seed.concept,
+    topic: seed.topic,
+    targetAudience: seed.targetAudience,
+    format: seed.preferredFormat,
+    pillar: seed.pillar,
+    suggestedDurationSeconds: seed.durationSeconds,
+    creativeDirection: `${seed.openingHook} ${seed.narrativeArc.development}`,
+    whySelected: isExperiment
+      ? `Controlled exploration slot in '${seed.pillar}' to diversify channel storytelling.`
+      : `Selected for '${seed.pillar}' pillar based on story-first hook, verification status (${verification.status}), and channel performance signals.`,
+    supportingEvidence: [
+      ...verification.notes,
+      ...verification.references.map((r) => `${r.sourceName}: ${r.url}`),
+    ],
+    expectedDifficulty: "medium",
+    confidenceScore: verification.status === "verified" ? 0.82 : 0.72,
+    potentialRisks: [
+      "First 2 seconds must retain viewers before narration escalation.",
+    ],
+    priorityRank: rank,
+    isExperiment,
+    status: "planned",
+    openingHook: seed.openingHook,
+    curiosityGap: seed.curiosityGap,
+    narrativeArc: seed.narrativeArc,
+    emotionalProgression: seed.emotionalProgression,
+    storyOutline: seed.scenes,
+    endingNote: seed.endingNote,
+    naturalCta: seed.naturalCta,
+    intendedViewerResponse: seed.intendedViewerResponse,
+    verification,
+    productionBrief: buildProductionBrief({
+      title: seed.title,
+      concept: seed.concept,
+      format: seed.preferredFormat,
+      topic: seed.topic,
+      durationSeconds: seed.durationSeconds,
+      hookStyle: seed.openingHook,
+      visualStyle: `9:16 portrait animated storytelling with ${seed.characterId} in ${seed.environmentSetting}.`,
+      languageStrategy,
+    }),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
 export function generateContentPlanIdeas(params: {
   report: YouTubeStudioIntelligenceReport;
   formatScores: FormatScore[];
   topicOpportunities: TopicOpportunity[];
   config: StrategyConfig;
   existingIdeas: ContentIdea[];
+  pillarScores?: PillarScore[];
+  seriesList?: StorySeries[];
   now?: Date;
 }): ContentIdea[] {
-  const nowIso = (params.now ?? new Date()).toISOString();
+  const now = params.now ?? new Date();
+  const nowIso = now.toISOString();
   const planSize = Math.min(12, Math.max(1, params.config.planSize));
+  const enabledPillars = params.config.enabledPillars?.length
+    ? params.config.enabledPillars
+    : [...ALL_CONTENT_PILLARS];
+  const generated: ContentIdea[] = [];
+  const seenConcepts: Array<{ title: string; concept: string }> = [
+    ...params.existingIdeas.map((i) => ({ title: i.title, concept: i.concept })),
+  ];
+
+  // 1. Include next episode from an active serialized_fiction series when eligible
+  if (
+    enabledPillars.includes("serialized_fiction") &&
+    Array.isArray(params.seriesList)
+  ) {
+    for (const s of params.seriesList) {
+      if (generated.length >= planSize) break;
+      try {
+        const { idea } = buildNextEpisodeIdea({
+          series: s,
+          report: params.report,
+          existingIdeas: [...params.existingIdeas, ...generated],
+          now,
+        });
+        if (!isNearDuplicateConcept(`${idea.title} ${idea.concept}`, seenConcepts)) {
+          seenConcepts.push({ title: idea.title, concept: idea.concept });
+          generated.push(idea);
+          break;
+        }
+      } catch {
+        // Series concluded, duplicate, or awaiting previous episode summary
+      }
+    }
+  }
+
+  // 2. Fill story-first ideas across enabled pillars weighted by pillarScores
+  const orderedPillars =
+    params.pillarScores && params.pillarScores.length > 0
+      ? params.pillarScores
+          .map((ps) => ps.pillar)
+          .filter((p) => enabledPillars.includes(p))
+      : enabledPillars;
+
+  for (let pIdx = 0; pIdx < orderedPillars.length && generated.length < planSize; pIdx++) {
+    const pillar = orderedPillars[pIdx];
+    const seeds = PILLAR_STORY_SEEDS.filter((s) => s.pillar === pillar);
+    for (const seed of seeds) {
+      if (generated.length >= planSize) break;
+      if (isNearDuplicateConcept(`${seed.title} ${seed.concept}`, seenConcepts)) {
+        continue;
+      }
+      const idea = buildIdeaFromPillarSeed({
+        seed,
+        rank: generated.length + 1,
+        isExperiment: pIdx >= Math.max(1, orderedPillars.length - 2),
+        report: params.report,
+        nowIso,
+        now,
+      });
+      if (idea) {
+        seenConcepts.push({ title: idea.title, concept: idea.concept });
+        generated.push(idea);
+        break;
+      }
+    }
+  }
+
   const experimentSlots = Math.min(
     planSize,
     Math.max(1, Math.round(planSize * params.config.experimentRatio))
   );
-  const exploitSlots = Math.max(0, planSize - experimentSlots);
+  const exploitSlots = Math.max(0, planSize - generated.length - experimentSlots);
 
   const exploitFormats = params.formatScores.filter(
     (f) => f.allocationRole === "exploit"
@@ -221,11 +372,6 @@ export function generateContentPlanIdeas(params: {
             rationale: "Default exploration topic.",
           },
         ];
-
-  const generated: ContentIdea[] = [];
-  const seenConcepts: Array<{ title: string; concept: string }> = [
-    ...params.existingIdeas.map((i) => ({ title: i.title, concept: i.concept })),
-  ];
 
   const createIdeaForSlot = (
     slotIdx: number,
@@ -310,7 +456,11 @@ export function generateContentPlanIdeas(params: {
     return null;
   };
 
-  for (let i = 0; i < exploitSlots; i++) {
+  const remainingSlots = Math.max(0, planSize - generated.length);
+  const extraExp = Math.min(remainingSlots, experimentSlots);
+  const extraExploit = Math.max(0, remainingSlots - extraExp);
+
+  for (let i = 0; i < extraExploit; i++) {
     let idea = createIdeaForSlot(
       generated.length,
       primaryPool[i % primaryPool.length],
@@ -325,7 +475,7 @@ export function generateContentPlanIdeas(params: {
     if (idea) generated.push(idea);
   }
 
-  for (let i = 0; i < experimentSlots; i++) {
+  for (let i = 0; i < extraExp && generated.length < planSize; i++) {
     let idea = createIdeaForSlot(
       generated.length,
       explorePool[i % explorePool.length],

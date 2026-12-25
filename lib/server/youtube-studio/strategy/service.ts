@@ -7,7 +7,13 @@ import {
   buildRecommendedDirectionSummary,
   rankTopicOpportunities,
   scoreFormats,
+  scorePillars,
 } from "./scoring";
+import {
+  buildNextEpisodeIdea,
+  createStarterSeries,
+  syncSeriesEpisodeStatus,
+} from "./series";
 import {
   readPersistedStrategy,
   sanitizeStrategyConfig,
@@ -17,8 +23,10 @@ import {
 } from "./store";
 import type {
   ContentIdea,
+  ContentPillarId,
   ContentPlanState,
   IdeaStatus,
+  StorySeries,
   StrategyConfig,
   StrategyDecisionRecord,
   StrategyFormatId,
@@ -38,6 +46,7 @@ function hydratePlanState(
   report: YouTubeStudioIntelligenceReport
 ): ContentPlanState {
   const formatScores = scoreFormats(report, persisted.config);
+  const pillarScores = scorePillars(report, persisted.config);
   const topicOpportunities = rankTopicOpportunities(report);
   const recommendedDirection = buildRecommendedDirectionSummary({
     formatScores,
@@ -57,6 +66,8 @@ function hydratePlanState(
     strongestFormat,
     weakestFormat,
     formatScores,
+    pillarScores,
+    series: persisted.series ?? [],
     topicOpportunities,
     ideas: [...persisted.ideas].sort((a, b) => a.priorityRank - b.priorityRank),
     decisions: persisted.decisions,
@@ -104,7 +115,12 @@ export async function generateContentPlan(
   }
 
   const formatScores = scoreFormats(report, persisted.config);
+  const pillarScores = scorePillars(report, persisted.config);
   const topicOpportunities = rankTopicOpportunities(report);
+  const activeSeries =
+    persisted.series && persisted.series.length > 0
+      ? persisted.series
+      : [createStarterSeries(now)];
   const recommendedDirection = buildRecommendedDirectionSummary({
     formatScores,
     topicOpportunities,
@@ -122,6 +138,8 @@ export async function generateContentPlan(
     topicOpportunities,
     config: persisted.config,
     existingIdeas: retainedIdeas,
+    pillarScores,
+    seriesList: activeSeries,
     now,
   });
 
@@ -155,6 +173,7 @@ export async function generateContentPlan(
       generatedAt: now.toISOString(),
       channelId: report.channel?.id ?? persisted.channelId,
       ideas: mergedIdeas,
+      series: activeSeries,
       decisions: [decision, ...persisted.decisions],
       lastGenerationAt: now.toISOString(),
     },
@@ -252,11 +271,131 @@ export async function updateContentIdea(
     laterPerformanceNotes: params.laterPerformanceNotes,
   };
 
+  const nextSeries = syncSeriesEpisodeStatus(
+    persisted.series ?? [],
+    updatedIdea,
+    updatedIdea.status,
+    now
+  );
+
   const saved = await writePersistedStrategy(
     {
       ...persisted,
       ideas: nextIdeas,
+      series: nextSeries,
       decisions: [decisionRecord, ...persisted.decisions],
+    },
+    deps.storeDeps
+  );
+
+  return hydratePlanState(saved, report);
+}
+
+export async function generateNextSeriesEpisode(
+  seriesId: string,
+  deps: StrategyServiceDeps = {}
+): Promise<ContentPlanState> {
+  const now = (deps.now ?? (() => new Date()))();
+  const getIntelligence =
+    deps.getIntelligence ?? (() => getYouTubeChannelIntelligence());
+  const [persisted, report] = await Promise.all([
+    readPersistedStrategy(deps.storeDeps),
+    getIntelligence(),
+  ]);
+
+  const seriesList =
+    persisted.series && persisted.series.length > 0
+      ? persisted.series
+      : [createStarterSeries(now)];
+  const targetSeries = seriesList.find((s) => s.id === seriesId);
+  if (!targetSeries) {
+    throw new Error("Story series not found.");
+  }
+
+  const { idea, updatedSeries } = buildNextEpisodeIdea({
+    series: targetSeries,
+    report,
+    existingIdeas: persisted.ideas,
+    now,
+  });
+
+  const nextSeries = seriesList.map((s) =>
+    s.id === seriesId ? updatedSeries : s
+  );
+  const saved = await writePersistedStrategy(
+    {
+      ...persisted,
+      ideas: [idea, ...persisted.ideas],
+      series: nextSeries,
+      lastGenerationAt: now.toISOString(),
+    },
+    deps.storeDeps
+  );
+
+  return hydratePlanState(saved, report);
+}
+
+export async function createStorySeries(
+  input: {
+    title: string;
+    description: string;
+    pillar?: ContentPillarId;
+    overallArc: string;
+    plannedEpisodeCount?: number | null;
+    characterId?: string;
+    characterName?: string;
+    continuityNotes?: string;
+  },
+  deps: StrategyServiceDeps = {}
+): Promise<ContentPlanState> {
+  const now = (deps.now ?? (() => new Date()))();
+  const iso = now.toISOString();
+  const getIntelligence =
+    deps.getIntelligence ?? (() => getYouTubeChannelIntelligence());
+  const [persisted, report] = await Promise.all([
+    readPersistedStrategy(deps.storeDeps),
+    getIntelligence(),
+  ]);
+
+  const title = input.title.trim();
+  if (!title) throw new Error("Series title is required.");
+
+  const newSeries: StorySeries = {
+    id: `series-${crypto.randomUUID().slice(0, 8)}`,
+    title,
+    description: input.description.trim() || title,
+    pillar: input.pillar || "serialized_fiction",
+    characters: [
+      {
+        characterId: input.characterId || "arav_investigator",
+        name: input.characterName || "Arav",
+        role: "Protagonist",
+        continuityNotes:
+          input.continuityNotes || "Consistent character rig across episodes.",
+      },
+    ],
+    continuityRules: [
+      "Preserve character appearance, tone, and unresolved threads across episodes.",
+    ],
+    overallArc: input.overallArc.trim() || title,
+    plannedEpisodeCount:
+      typeof input.plannedEpisodeCount === "number" &&
+      input.plannedEpisodeCount > 0
+        ? Math.round(input.plannedEpisodeCount)
+        : null,
+    currentPlotPosition: "Episode 1 ready to plan.",
+    previousEpisodeSummary: null,
+    unresolvedThreads: [input.overallArc.trim() || `Core mystery of ${title}`],
+    futureEpisodeOutlines: [],
+    episodes: [],
+    createdAt: iso,
+    updatedAt: iso,
+  };
+
+  const saved = await writePersistedStrategy(
+    {
+      ...persisted,
+      series: [newSeries, ...(persisted.series ?? [])],
     },
     deps.storeDeps
   );

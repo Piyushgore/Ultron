@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { ensureProductionStartedForApprovedIdea } from "@/lib/server/youtube-studio/production/service";
 import {
+  createStorySeries,
   generateContentPlan,
+  generateNextSeriesEpisode,
   getContentStrategyState,
   updateContentIdea,
   updateStrategyConfiguration,
 } from "@/lib/server/youtube-studio/strategy/service";
 import type {
+  ContentPillarId,
   IdeaStatus,
   StrategyConfig,
   StrategyFormatId,
@@ -83,6 +86,38 @@ export async function POST(request: Request) {
     if (action === "update_config") {
       const patch = (body?.config ?? {}) as Partial<StrategyConfig>;
       const state = await updateStrategyConfiguration(patch);
+      return NextResponse.json(state, { status: 200 });
+    }
+
+    if (action === "generate_series_episode") {
+      const seriesId = String(body?.seriesId || "").trim();
+      if (!seriesId) {
+        return NextResponse.json(
+          { error: "seriesId is required." },
+          { status: 400 }
+        );
+      }
+      const state = await generateNextSeriesEpisode(seriesId);
+      return NextResponse.json(state, { status: 200 });
+    }
+
+    if (action === "create_series") {
+      const state = await createStorySeries({
+        title: String(body?.title || ""),
+        description: String(body?.description || ""),
+        pillar: body?.pillar as ContentPillarId | undefined,
+        overallArc: String(body?.overallArc || ""),
+        plannedEpisodeCount:
+          typeof body?.plannedEpisodeCount === "number"
+            ? body.plannedEpisodeCount
+            : null,
+        characterId:
+          typeof body?.characterId === "string" ? body.characterId : undefined,
+        characterName:
+          typeof body?.characterName === "string"
+            ? body.characterName
+            : undefined,
+      });
       return NextResponse.json(state, { status: 200 });
     }
 

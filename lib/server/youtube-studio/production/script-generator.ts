@@ -140,12 +140,63 @@ function buildDeterministicScript(
         ];
 
   const characterId =
-    idea.format === "cinematic_documentary"
+    idea.storyOutline?.[0]?.characterId ||
+    (idea.format === "cinematic_documentary"
       ? "kabir_architect"
       : idea.format === "experimental"
         ? "mira_analyst"
-        : "arav_investigator";
-  const continuityTag = `${characterId}-${idea.id.slice(-4)}`;
+        : "arav_investigator");
+  const continuityTag = idea.seriesId
+    ? `${characterId}-${idea.seriesId.slice(-6)}`
+    : `${characterId}-${idea.id.slice(-4)}`;
+
+  if (Array.isArray(idea.storyOutline) && idea.storyOutline.length >= 2) {
+    const outlinedScenes: ProductionScene[] = idea.storyOutline.map((ol, idx) => {
+      const narration =
+        idx === 0
+          ? idea.openingHook || copy[0].narration
+          : idx === idea.storyOutline!.length - 1
+            ? `${idea.narrativeArc?.payoff || copy[2].narration}${idea.naturalCta ? ` ${idea.naturalCta}` : ""}`
+            : idea.narrativeArc?.development || copy[1].narration;
+      return {
+        index: idx + 1,
+        title: ol.title,
+        durationSeconds: Math.max(5, Math.min(30, ol.durationSeconds || perScene)),
+        narrationText: narration,
+        subtitleText: narration,
+        cameraDirection: cameras[idx % cameras.length],
+        visualDescription: ol.visualDirection,
+        visualPurpose: `${ol.beat} (${ol.emotionalTone})`,
+        onScreenText: ol.title,
+        animationTemplate: "story_sequence",
+        characterId: ol.characterId || characterId,
+        characterPosition: { x: 0.5, y: 0.74, scale: 1.0, facing: "right" },
+        characterAction: ol.characterAction || "character_explains",
+        characterExpression: ol.characterExpression || "focused",
+        environmentSetting: ol.environmentSetting || "midnight_city_rooftop",
+        environmentProps: ["hologram_console", "floating_data_nodes"],
+        cameraMovement: ol.cameraMovement || "dolly_push_in",
+        transitionType: ol.transitionType || (idx === 0 ? "iris_reveal" : "cut"),
+        continuityTag,
+        lightingDirection: ol.narrationDirection,
+        animationDirection: ol.visualDirection,
+        sfxRequirement: `Procedural ${ol.sfxCue}`,
+        sfxCue: ol.sfxCue,
+        sfxTiming: idx === idea.storyOutline!.length - 1 ? "end" : "start",
+        assetType: assetTypes[idx % assetTypes.length],
+      };
+    });
+    return validateProductionScript({
+      title: idea.title,
+      hook: idea.openingHook || outlinedScenes[0].narrationText,
+      scenes: outlinedScenes,
+      totalEstimatedSeconds: outlinedScenes.reduce((s, sc) => s + sc.durationSeconds, 0),
+      factualNotes: [
+        ...(idea.verification?.notes || []),
+        ...(idea.verification?.references?.map((r) => `${r.sourceName}: ${r.url}`) || []),
+      ],
+    });
+  }
   const scenes: ProductionScene[] = [
     {
       index: 1,
@@ -311,7 +362,7 @@ export async function generateOriginalProductionScript(
       }
     });
 
-  const prompt = `Create an original ${idea.productionBrief.targetAspectRatio} video script in ${languageStrategy.narrationLanguage} (subtitles: ${languageStrategy.subtitleLanguage}, on-screen text: ${languageStrategy.onScreenTextLanguage}) for "${idea.title}" (${idea.topic}, format: ${idea.format}). ${languageStrategy.narrationLanguage === "hindi" ? "Use natural Devanagari Hindi while keeping core technical terms clear." : languageStrategy.narrationLanguage === "hinglish" ? "Use natural conversational Hinglish (Roman script), not mechanical translation." : "Use crisp authoritative English."} Brief: ${idea.productionBrief.scriptRequirements}. Allowed cameraDirection: slow_push_in, slow_pull_out, pan_right, static_focus. Allowed assetType: procedural_3d_grid, procedural_orbital, procedural_waveform, procedural_hud_card.`;
+  const prompt = `Create an original ${idea.productionBrief.targetAspectRatio} video script in ${languageStrategy.narrationLanguage} (subtitles: ${languageStrategy.subtitleLanguage}, on-screen text: ${languageStrategy.onScreenTextLanguage}) for "${idea.title}" (${idea.topic}, pillar: ${idea.pillar || "general"}, format: ${idea.format}). ${idea.openingHook ? `Opening hook: ${idea.openingHook}.` : ""} ${idea.curiosityGap ? `Curiosity gap: ${idea.curiosityGap}.` : ""} ${languageStrategy.narrationLanguage === "hindi" ? "Use natural Devanagari Hindi while keeping core technical terms clear." : languageStrategy.narrationLanguage === "hinglish" ? "Use natural conversational Hinglish (Roman script), not mechanical translation." : "Use crisp authoritative English."} Brief: ${idea.productionBrief.scriptRequirements}. Allowed cameraDirection: slow_push_in, slow_pull_out, pan_right, static_focus. Allowed assetType: procedural_3d_grid, procedural_orbital, procedural_waveform, procedural_hud_card.`;
 
   try {
     const raw = await aiRunner(prompt);

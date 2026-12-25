@@ -2,17 +2,20 @@
 
 import { useEffect, useState } from "react";
 import {
+  BookOpen,
   Check,
   Compass,
   FlaskConical,
   History,
   ListChecks,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
 import type {
   ContentIdea,
+  ContentPillarId,
   ContentPlanState,
   StrategyFormatId,
 } from "@/lib/server/youtube-studio/strategy/types";
@@ -25,11 +28,20 @@ const FORMAT_LABELS: Record<StrategyFormatId, string> = {
   experimental: "Experimental Formats",
 };
 
-type StudioTab = "strategist" | "ideas" | "calendar" | "history";
+const PILLAR_LABELS: Record<ContentPillarId, string> = {
+  indian_mythology: "Indian Mythology",
+  horror_mystery: "Horror & Mystery",
+  unknown_facts: "Unknown Facts",
+  serialized_fiction: "Serialized Fiction",
+  real_life_stories: "Real-Life Stories",
+};
+
+type StudioTab = "strategist" | "ideas" | "series" | "calendar" | "history";
 
 export function YouTubeStrategistPanel() {
   const [strategy, setStrategy] = useState<ContentPlanState | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("strategist");
+  const [pillarFilter, setPillarFilter] = useState<"all" | ContentPillarId>("all");
   const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [expandedBriefId, setExpandedBriefId] = useState<string | null>(null);
@@ -154,6 +166,7 @@ export function YouTubeStrategistPanel() {
           [
             ["strategist", "Strategist Dashboard", Compass],
             ["ideas", `Content Ideas (${strategy.ideas.length})`, Sparkles],
+            ["series", `Story Series (${strategy.series?.length ?? 0})`, BookOpen],
             ["calendar", `Content Calendar (${plannedOrApproved.length})`, ListChecks],
             ["history", `Decision History (${strategy.decisions.length})`, History],
           ] as const
@@ -278,15 +291,71 @@ export function YouTubeStrategistPanel() {
         </div>
       )}
 
-      {/* TAB 2: CONTENT IDEAS */}
+          {strategy.pillarScores && strategy.pillarScores.length > 0 && (
+            <div className="rounded-xl border border-white/10 bg-black/40 p-3.5">
+              <h3 className="text-[11px] uppercase text-zinc-400 mb-2.5">
+                Content Pillar Performance &amp; Allocation
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {strategy.pillarScores.map((ps) => (
+                  <div
+                    key={ps.pillar}
+                    className="rounded-lg border border-white/10 bg-[#090910] p-2.5 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">{ps.label}</span>
+                      <span className="text-[#00e5ff]">{ps.targetAllocationPct}%</span>
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      Score {ps.score}/100 &bull; {ps.sampleCount} video(s) &bull; {ps.confidenceLabel} confidence
+                    </div>
+                    <div className="text-[10px] text-zinc-400">{ps.explanation}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: CONTENT IDEAS */}
       {activeTab === "ideas" && (
         <div className="space-y-3">
-          {strategy.ideas.length === 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPillarFilter("all")}
+              className={`rounded-full border px-2.5 py-0.5 text-[10px] cursor-pointer ${
+                pillarFilter === "all"
+                  ? "border-[#00e5ff]/60 bg-[#00e5ff]/15 text-[#00e5ff]"
+                  : "border-white/10 bg-black/40 text-zinc-400"
+              }`}
+            >
+              All Pillars
+            </button>
+            {(Object.keys(PILLAR_LABELS) as ContentPillarId[]).map((pid) => (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => setPillarFilter(pid)}
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] cursor-pointer ${
+                  pillarFilter === pid
+                    ? "border-[#00e5ff]/60 bg-[#00e5ff]/15 text-[#00e5ff]"
+                    : "border-white/10 bg-black/40 text-zinc-400"
+                }`}
+              >
+                {PILLAR_LABELS[pid]}
+              </button>
+            ))}
+          </div>
+          {strategy.ideas.filter(
+            (i) => pillarFilter === "all" || i.pillar === pillarFilter
+          ).length === 0 ? (
             <p className="text-xs text-zinc-400">
-              No content ideas generated yet. Click &ldquo;Generate Content Plan&rdquo; above.
+              No content ideas match this filter yet. Click &ldquo;Generate Content Plan&rdquo; above.
             </p>
           ) : (
-            strategy.ideas.map((idea: ContentIdea) => (
+            strategy.ideas
+              .filter((i) => pillarFilter === "all" || i.pillar === pillarFilter)
+              .map((idea: ContentIdea) => (
               <div
                 key={idea.id}
                 className="rounded-xl border border-white/10 bg-black/50 p-3.5 text-xs space-y-2"
@@ -298,6 +367,17 @@ export function YouTubeStrategistPanel() {
                         #{idea.priorityRank}
                       </span>
                       <span className="font-bold text-white">{idea.title}</span>
+                      {idea.pillar && (
+                        <span className="rounded-full border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2 py-0.5 text-[10px] text-[#00e5ff]">
+                          {PILLAR_LABELS[idea.pillar]}
+                        </span>
+                      )}
+                      {idea.verification && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-400/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          {idea.verification.status}
+                        </span>
+                      )}
                       {idea.isExperiment && (
                         <span className="inline-flex items-center gap-1 rounded-full border border-purple-400/40 bg-purple-400/10 px-2 py-0.5 text-[10px] text-purple-300">
                           <FlaskConical className="h-3 w-3" />
@@ -404,8 +484,51 @@ export function YouTubeStrategistPanel() {
                   </button>
                 </div>
 
-                {expandedBriefId === idea.id && (
-                  <div className="mt-2 rounded-lg border border-white/10 bg-[#090910] p-3 text-[11px] space-y-1.5 text-zinc-300">
+                    {expandedBriefId === idea.id && (
+                      <div className="mt-2 rounded-lg border border-white/10 bg-[#090910] p-3 text-[11px] space-y-1.5 text-zinc-300">
+                        {idea.openingHook && (
+                          <div>
+                            <span className="text-[#00e5ff]">1-3s Hook: </span>
+                            {idea.openingHook}
+                          </div>
+                        )}
+                        {idea.curiosityGap && (
+                          <div>
+                            <span className="text-zinc-400">Curiosity Gap: </span>
+                            {idea.curiosityGap}
+                          </div>
+                        )}
+                        {idea.storyOutline && idea.storyOutline.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            <div className="text-zinc-400">Scene-by-Scene Outline:</div>
+                            {idea.storyOutline.map((sc) => (
+                              <div key={sc.sceneNumber} className="pl-2 border-l border-[#00e5ff]/30 text-[10px]">
+                                <strong className="text-white">
+                                  Scene {sc.sceneNumber} ({sc.beat}):
+                                </strong>{" "}
+                                {sc.visualDirection} &bull; SFX: {sc.sfxCue}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {idea.verification && idea.verification.references.length > 0 && (
+                          <div className="space-y-0.5 pt-1">
+                            <div className="text-emerald-300">Sources:</div>
+                            {idea.verification.references.map((ref, rIdx) => (
+                              <div key={rIdx} className="text-[10px] text-zinc-400">
+                                {ref.sourceName} ({ref.evidenceStrength}) &mdash;{" "}
+                                <a
+                                  href={ref.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-[#00e5ff] underline"
+                                >
+                                  {ref.url}
+                                </a>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                     <div>
                       <span className="text-zinc-400">Aspect / Duration: </span>
                       {idea.productionBrief.targetAspectRatio} &bull;{" "}
@@ -433,6 +556,99 @@ export function YouTubeStrategistPanel() {
                     </div>
                   </div>
                 )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* TAB 2B: STORY SERIES DASHBOARD */}
+      {activeTab === "series" && (
+        <div className="space-y-3 text-xs">
+          {!strategy.series || strategy.series.length === 0 ? (
+            <p className="text-zinc-400">
+              No story series initialized yet. Generate a Content Plan to seed or continue a serialized story.
+            </p>
+          ) : (
+            strategy.series.map((series) => (
+              <div
+                key={series.id}
+                className="rounded-xl border border-white/10 bg-black/50 p-3.5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-white">{series.title}</span>
+                      <span className="rounded-full border border-[#00e5ff]/35 bg-[#00e5ff]/10 px-2 py-0.5 text-[10px] text-[#00e5ff]">
+                        {PILLAR_LABELS[series.pillar]}
+                      </span>
+                      <span className="text-[10px] text-zinc-400">
+                        {series.episodes.length}
+                        {series.plannedEpisodeCount
+                          ? ` / ${series.plannedEpisodeCount} episodes`
+                          : " episodes (open-ended)"}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-zinc-300">{series.description}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void postStrategy({
+                        action: "generate_series_episode",
+                        seriesId: series.id,
+                      })
+                    }
+                    className="rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/15 px-3 py-1 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer disabled:opacity-40"
+                  >
+                    Generate Next Episode
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-lg border border-white/10 bg-[#090910] p-2.5 space-y-1">
+                    <div className="text-zinc-400">Plot Position &amp; Continuity</div>
+                    <div className="text-zinc-200">{series.currentPlotPosition}</div>
+                    {series.previousEpisodeSummary && (
+                      <div className="text-zinc-400">
+                        Previous: {series.previousEpisodeSummary}
+                      </div>
+                    )}
+                    <div className="text-zinc-400">
+                      Characters:{" "}
+                      {series.characters
+                        .map((c) => `${c.name} (${c.characterId})`)
+                        .join(", ")}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-white/10 bg-[#090910] p-2.5 space-y-1">
+                    <div className="text-zinc-400">Episodes &amp; Upcoming Arc</div>
+                    {series.episodes.length === 0 ? (
+                      <div className="text-zinc-500">No episodes generated yet.</div>
+                    ) : (
+                      series.episodes.map((ep) => (
+                        <div key={ep.episodeNumber} className="text-zinc-200">
+                          Ep {ep.episodeNumber}: {ep.title}{" "}
+                          <span className="text-[10px] text-[#00e5ff]">[{ep.status}]</span>
+                        </div>
+                      ))
+                    )}
+                    {series.futureEpisodeOutlines
+                      .filter(
+                        (f) =>
+                          !series.episodes.some(
+                            (e) => e.episodeNumber === f.episodeNumber
+                          )
+                      )
+                      .slice(0, 2)
+                      .map((f) => (
+                        <div key={f.episodeNumber} className="text-[10px] text-zinc-400">
+                          Upcoming {f.title}: {f.premise}
+                        </div>
+                      ))}
+                  </div>
+                </div>
               </div>
             ))
           )}
