@@ -7,6 +7,7 @@ import {
   selectExistingElevenLabsVoice,
   synthesizeSceneNarrationElevenLabs,
 } from "@/lib/server/youtube-studio/voice/elevenlabs-studio";
+import { testElevenLabsVoice } from "@/lib/server/youtube-studio/voice/elevenlabs-eligibility";
 import {
   REPRESENTATIVE_AUDITION_SCRIPTS,
   auditionStudioNarrationProvider,
@@ -80,6 +81,24 @@ export async function POST(request: Request) {
       return NextResponse.json({ saved, status }, { status: 200 });
     }
 
+    if (action === "test_voice") {
+      const voiceId = String(body?.voiceId || "").trim();
+      if (!voiceId) {
+        return NextResponse.json(
+          { error: "voiceId is required." },
+          { status: 400 }
+        );
+      }
+      const testResult = await testElevenLabsVoice({
+        voiceId,
+        sampleText:
+          typeof body?.sampleText === "string" ? body.sampleText : undefined,
+        modelId: typeof body?.modelId === "string" ? body.modelId : undefined,
+      });
+      const status = await getStudioVoiceStatus();
+      return NextResponse.json({ testResult, status }, { status: 200 });
+    }
+
     if (action === "select_existing_voice") {
       const voiceId = String(body?.voiceId || "").trim();
       if (!voiceId) {
@@ -92,6 +111,7 @@ export async function POST(request: Request) {
         voiceId,
         voiceName:
           typeof body?.voiceName === "string" ? body.voiceName : undefined,
+        requireVerified: true,
       });
       await saveStudioNarrationSettings({
         defaultProvider: "elevenlabs",

@@ -46,6 +46,36 @@ interface StudioNarrationSettings {
   updatedAt: string;
 }
 
+interface DiscoveredVoiceCard {
+  voiceId: string;
+  name: string;
+  category: string;
+  language?: string;
+  accent?: string;
+  description?: string;
+  eligibilityStatus:
+    | "FREE_API_VERIFIED"
+    | "PAID_PLAN_REQUIRED"
+    | "API_ACCESS_DENIED"
+    | "CREDIT_LIMIT_REACHED"
+    | "UNVERIFIED"
+    | "TEMPORARY_ERROR";
+  statusLabel: string;
+  statusReason: string;
+  estimatedCostPer1kChars: number;
+}
+
+interface CreditLedgerSummary {
+  monthlyAllowance: number;
+  safetyReserve: number;
+  creditsConsumedByUltron: number;
+  estimatedRemainingCredits: number;
+  resetAtIso: string | null;
+  cachedAudioReuseCount: number;
+  failedRequestCount: number;
+  estimateDisclaimer: string;
+}
+
 interface VoiceStatusResponse {
   entitlement: {
     available: boolean;
@@ -68,6 +98,13 @@ interface VoiceStatusResponse {
     code?: string;
     reason?: string;
     checkedAt?: string;
+  };
+  discoveredVoices?: DiscoveredVoiceCard[];
+  creditLedger?: CreditLedgerSummary | null;
+  complianceStatus?: {
+    apiAccess: "verified" | "unavailable" | "unverified";
+    creditAvailability: "sufficient" | "insufficient" | "unknown";
+    commercialUsage: "licensed" | "not_licensed" | "unverified";
   };
   narrationSettings?: StudioNarrationSettings;
   providerStatuses?: StudioProviderStatus[];
@@ -128,6 +165,36 @@ export function YouTubeStudioVoicePanel() {
       setPreviews(data.previews || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Voice Design failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestVoiceCard = async (voiceId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test_voice", voiceId }),
+      });
+      const data = await res.json();
+      if (data.status) setStatus(data.status as VoiceStatusResponse);
+      if (!res.ok) {
+        throw new Error(data.error || "Voice verification failed.");
+      }
+      if (data.testResult?.audioBase64) {
+        setTestAudioUrl(
+          `data:${data.testResult.contentType || "audio/mpeg"};base64,${data.testResult.audioBase64}`
+        );
+      } else if (data.testResult?.reason) {
+        setError(data.testResult.reason);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Voice verification failed."
+      );
     } finally {
       setBusy(false);
     }
@@ -423,6 +490,124 @@ export function YouTubeStudioVoicePanel() {
               <Volume2 className="h-3.5 w-3.5" />
               <span>Audition {status.narrationSettings.preferredLanguage.toUpperCase()}</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {status?.complianceStatus && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+          <div className="rounded-lg border border-white/10 bg-black/40 px-3 py-2">
+            <span className="text-zinc-400">API access: </span>
+            <span
+              className={
+                status.complianceStatus.apiAccess === "verified"
+                  ? "text-emerald-300"
+                  : "text-amber-300"
+              }
+            >
+              {status.complianceStatus.apiAccess}
+            </span>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-black/40 px-3 py-2">
+            <span className="text-zinc-400">Credit availability: </span>
+            <span
+              className={
+                status.complianceStatus.creditAvailability === "sufficient"
+                  ? "text-emerald-300"
+                  : "text-amber-300"
+              }
+            >
+              {status.complianceStatus.creditAvailability}
+            </span>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-black/40 px-3 py-2">
+            <span className="text-zinc-400">Commercial usage: </span>
+            <span className="text-amber-300">
+              {status.complianceStatus.commercialUsage}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {status?.creditLedger && (
+        <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-1 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-white">
+              ElevenLabs Free-Tier Credit Ledger (Est.)
+            </span>
+            <span className="text-[#00e5ff]">
+              Est. Remaining: {status.creditLedger.estimatedRemainingCredits.toLocaleString()} /{" "}
+              {status.creditLedger.monthlyAllowance.toLocaleString()} (Reserve:{" "}
+              {status.creditLedger.safetyReserve.toLocaleString()})
+            </span>
+          </div>
+          <div className="text-[10px] text-zinc-400">
+            ULTRON consumed: {status.creditLedger.creditsConsumedByUltron.toLocaleString()} &bull; Cached reuses:{" "}
+            {status.creditLedger.cachedAudioReuseCount} &bull; Failed:{" "}
+            {status.creditLedger.failedRequestCount}
+            {status.creditLedger.resetAtIso
+              ? ` • Reset: ${status.creditLedger.resetAtIso.slice(0, 10)}`
+              : ""}
+          </div>
+          <div className="text-[10px] text-amber-200/80">
+            {status.creditLedger.estimateDisclaimer}
+          </div>
+        </div>
+      )}
+
+      {status?.discoveredVoices && status.discoveredVoices.length > 0 && (
+        <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-2">
+          <div className="text-[11px] font-semibold text-white">
+            Discovered Account Voices (Explicit Test Required Before Selection)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {status.discoveredVoices.slice(0, 8).map((dv) => (
+              <div
+                key={dv.voiceId}
+                className="rounded-lg border border-white/10 bg-[#090910] p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">{dv.name}</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                      dv.eligibilityStatus === "FREE_API_VERIFIED"
+                        ? "border-emerald-400/40 bg-emerald-400/10 text-emerald-300"
+                        : dv.eligibilityStatus === "PAID_PLAN_REQUIRED"
+                          ? "border-rose-400/40 bg-rose-400/10 text-rose-300"
+                          : "border-amber-400/40 bg-amber-400/10 text-amber-300"
+                    }`}
+                  >
+                    {dv.statusLabel}
+                  </span>
+                </div>
+                <div className="text-[10px] text-zinc-400">
+                  ID: {dv.voiceId} &bull; {dv.category}
+                  {dv.language ? ` • ${dv.language}` : ""}
+                  {dv.accent ? ` (${dv.accent})` : ""} &bull; ~{dv.estimatedCostPer1kChars} cr/1k chars
+                </div>
+                <div className="text-[10px] text-zinc-300">{dv.statusReason}</div>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy || dv.eligibilityStatus === "PAID_PLAN_REQUIRED"}
+                    onClick={() => void handleTestVoiceCard(dv.voiceId)}
+                    className="rounded border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-2.5 py-1 text-[10px] text-[#00e5ff] hover:bg-[#00e5ff]/20 cursor-pointer disabled:opacity-40"
+                  >
+                    Test Voice
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || dv.eligibilityStatus !== "FREE_API_VERIFIED"}
+                    onClick={() =>
+                      void handleSelectExistingVoice(dv.voiceId, dv.name)
+                    }
+                    className="rounded border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-1 text-[10px] text-emerald-200 hover:bg-emerald-400/20 cursor-pointer disabled:opacity-40"
+                  >
+                    Select Voice
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

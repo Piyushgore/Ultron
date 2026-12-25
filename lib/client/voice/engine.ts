@@ -182,18 +182,15 @@ export class UltronVoiceEngine {
         reason: "Checking local Piper neural voice...",
       },
       {
-        provider: "elevenlabs",
-        available: false,
-        label: "ElevenLabs (Free Quota)",
-        voiceLabel: "ElevenLabs",
-        reason: "Checking free entitlement...",
-      },
-      {
-        provider: "browser_fallback",
-        available: false,
-        label: "Browser Fallback (Disabled)",
-        voiceLabel: "Disabled",
-        reason: "Browser fallback voice is disabled; ULTRON uses neural TTS only.",
+        provider: "browser_native",
+        available: capabilities.synthesisSupported,
+        label: "Browser Speech Synthesis",
+        voiceLabel: capabilities.synthesisSupported
+          ? "Browser SpeechSynthesis"
+          : "Unavailable",
+        reason: capabilities.synthesisSupported
+          ? undefined
+          : "Browser SpeechSynthesis is unavailable.",
       },
     ];
     const initialActive = selectActiveTtsProvider(
@@ -303,13 +300,6 @@ export class UltronVoiceEngine {
             reason: "Local TTS API unavailable.",
           },
           {
-            provider: "elevenlabs" as const,
-            available: false,
-            label: "ElevenLabs (Free Quota)",
-            voiceLabel: "ElevenLabs",
-            reason: "Network fetch unavailable.",
-          },
-          {
             provider: "browser_native" as const,
             available: browserSpeechOk,
             label: "Browser Speech Synthesis",
@@ -329,15 +319,12 @@ export class UltronVoiceEngine {
     const kokoroStatus = statuses.find((s) => s.provider === "kokoro_local");
     const kokoroWebStatus = statuses.find((s) => s.provider === "kokoro_web");
     const piperStatus = statuses.find((s) => s.provider === "piper_local");
-    const elevenStatus = statuses.find((s) => s.provider === "elevenlabs");
     const reason =
       !active
-        ? kokoroStatus?.reason || piperStatus?.reason || elevenStatus?.reason || null
+        ? kokoroStatus?.reason || piperStatus?.reason || null
         : active.provider === "piper_local"
           ? kokoroStatus?.reason || null
-          : active.provider === "elevenlabs"
-            ? kokoroStatus?.reason || piperStatus?.reason || null
-            : null;
+          : null;
 
     const nextCapabilities: VoiceCapabilities = {
       ...this.snapshot.capabilities,
@@ -926,7 +913,6 @@ export class UltronVoiceEngine {
 
     if (
       (active?.provider === "kokoro_local" ||
-        active?.provider === "elevenlabs" ||
         active?.provider === "piper_local") &&
       this.env.fetchFn &&
       this.env.createAudio
@@ -962,7 +948,7 @@ export class UltronVoiceEngine {
   }
 
   private async speakWithAudioProvider(
-    provider: "kokoro_local" | "kokoro_web" | "elevenlabs" | "piper_local",
+    provider: "kokoro_local" | "kokoro_web" | "piper_local",
     spokenText: string,
     candidateId?: string | null
   ): Promise<void> {
@@ -1005,7 +991,6 @@ export class UltronVoiceEngine {
                 {
                   kokoroVoice: this.snapshot.settings.kokoroVoiceId,
                   candidateId,
-                  elevenlabsVoiceId: this.snapshot.settings.elevenlabsVoiceId,
                   mastering: this.snapshot.settings.audioMastering,
                 }
               );
@@ -1139,8 +1124,7 @@ export class UltronVoiceEngine {
 
       if (
         provider === "kokoro_local" ||
-        provider === "kokoro_web" ||
-        provider === "elevenlabs"
+        provider === "kokoro_web"
       ) {
         const piperStatus = this.snapshot.ttsProviders.find(
           (p) => p.provider === "piper_local"
@@ -1154,25 +1138,6 @@ export class UltronVoiceEngine {
           });
           await this.speakWithAudioProvider(
             "piper_local",
-            spokenText,
-            this.snapshot.settings.piperCandidateId
-          );
-          return;
-        }
-        const elevenStatus = this.snapshot.ttsProviders.find(
-          (p) => p.provider === "elevenlabs"
-        );
-        if (
-          provider !== "elevenlabs" &&
-          elevenStatus?.available &&
-          this.env.fetchFn
-        ) {
-          this.emit({
-            ttsAvailabilityReason:
-              "Fallback to ElevenLabs cloud TTS.",
-          });
-          await this.speakWithAudioProvider(
-            "elevenlabs",
             spokenText,
             this.snapshot.settings.piperCandidateId
           );

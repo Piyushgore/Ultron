@@ -4,6 +4,26 @@ import {
   readEncryptedVaultKey,
   writeEncryptedVaultKey,
 } from "@/lib/server/vault-store";
+import {
+  evaluateCreditBudget,
+  readCreditLedger,
+  recordLedgerEvent,
+  syncLedgerAccountMetadata,
+  type CreditLedgerDeps,
+} from "./credit-ledger";
+import {
+  discoverAccountVoices,
+  readVoiceVerifications,
+  type VoiceEligibilityDeps,
+  type VoiceVerificationRecord,
+} from "./elevenlabs-eligibility";
+import {
+  buildNarrationCacheKey,
+  getCachedNarrationAudio,
+  saveCachedNarrationAudio,
+  withInFlightNarrationDedup,
+  type NarrationCacheDeps,
+} from "./narration-cache";
 
 const STUDIO_VOICE_VAULT_KEY = "yt_studio_narrator_voice_v1";
 const STUDIO_VOICE_DESIGN_STATUS_KEY = "yt_studio_voice_design_status_v1";
@@ -50,6 +70,9 @@ export interface StudioVoiceDeps {
   write?: (cfg: StudioNarratorVoiceConfig | null) => Promise<void>;
   readDesignStatus?: () => Promise<VoiceDesignStatus | null>;
   writeDesignStatus?: (status: VoiceDesignStatus | null) => Promise<void>;
+  ledgerDeps?: CreditLedgerDeps;
+  cacheDeps?: NarrationCacheDeps;
+  eligibilityDeps?: VoiceEligibilityDeps;
   now?: () => Date;
 }
 
@@ -189,16 +212,62 @@ export async function getStudioVoiceStatus(deps: StudioVoiceDeps = {}) {
       err instanceof Error ? err.message : "Failed to verify ElevenLabs status.",
   }));
 
+  const [discovery, ledger, verifications] = await Promise.all([
+    discoverAccountVoices({
+      apiKey,
+      fetchFn,
+      ...deps.eligibilityDeps,
+    }).catch(() => ({ voices: [] })),
+    readCreditLedger(deps.ledgerDeps).catch(() => null),
+    readVoiceVerifications(deps.eligibilityDeps).catch(
+      (): Record<string, VoiceVerificationRecord> => ({})
+    ),
+  ]);
+
+  const syncedLedger =
+    ledger &&
+    "available" in entitlement &&
+    entitlement.available &&
+    "remainingCharacters" in entitlement &&
+    typeof entitlement.remainingCharacters === "number"
+      ? await syncLedgerAccountMetadata({}, deps.ledgerDeps).catch(() => ledger)
+      : ledger;
+
+  const selectedVerification = selectedVoice?.voiceId
+    ? verifications[selectedVoice.voiceId]
+    : undefined;
+  const apiAccess: "verified" | "unavailable" | "unverified" = !entitlement.available
+    ? "unavailable"
+    : selectedVerification?.status === "FREE_API_VERIFIED"
+      ? "verified"
+      : "unverified";
+  const creditAvailability: "sufficient" | "insufficient" | "unknown" =
+    !syncedLedger
+      ? "unknown"
+      : syncedLedger.estimatedRemainingCredits > syncedLedger.safetyReserve
+        ? "sufficient"
+        : "insufficient";
+  const planTier = selectedVoice?.planTier || "free";
+  const commercialUsage: "licensed" | "not_licensed" | "unverified" =
+    planTier === "free" ? "not_licensed" : "unverified";
+
   return {
     entitlement,
     selectedVoice,
     voiceDesignStatus: storedDesignStatus ?? { available: true },
+    discoveredVoices: discovery.voices,
+    creditLedger: syncedLedger,
+    complianceStatus: {
+      apiAccess,
+      creditAvailability,
+      commercialUsage,
+    },
     defaultDescription: DEFAULT_HINDI_VOICE_DESCRIPTION,
     defaultSampleText: DEFAULT_HINDI_AUDITION_SAMPLE,
     modelId: selectedVoice?.modelId || DEFAULT_HINDI_TTS_MODEL,
     attributionRequired: true,
     licensingNotice:
-      "ElevenLabs Free Plan: audio is restricted to non-commercial use and requires attribution (added automatically to YouTube metadata description, never inside the video).",
+      "ElevenLabs Free Plan does not include the Commercial License listed under Starter. Generated audio is restricted to non-commercial use and requires attribution.",
   };
 }
 
@@ -376,6 +445,7 @@ export async function saveSelectedHindiNarrator(params: {
 export async function selectExistingElevenLabsVoice(params: {
   voiceId: string;
   voiceName?: string;
+  requireVerified?: boolean;
   deps?: StudioVoiceDeps;
 }): Promise<StudioNarratorVoiceConfig> {
   const deps = params.deps ?? {};
@@ -392,6 +462,21 @@ export async function selectExistingElevenLabsVoice(params: {
     throw new NarrationPausedError(
       "An ElevenLabs voice ID is required.",
       "ELEVENLABS_VOICE_NOT_SELECTED"
+    );
+  }
+
+  const verifications = await readVoiceVerifications(deps.eligibilityDeps);
+  const vRecord = verifications[cleanVoiceId];
+  if (vRecord?.status === "PAID_PLAN_REQUIRED") {
+    throw new NarrationPausedError(
+      "This voice is available in the ElevenLabs website but cannot be used through your current Free-tier API access. Choose another verified voice.",
+      "VOICE_PAID_PLAN_REQUIRED"
+    );
+  }
+  if (params.requireVerified && vRecord?.status !== "FREE_API_VERIFIED") {
+    throw new NarrationPausedError(
+      "This voice has not yet passed an API generation test.",
+      "VOICE_VERIFICATION_REQUIRED"
     );
   }
 
@@ -431,6 +516,8 @@ export async function selectExistingElevenLabsVoice(params: {
 export async function synthesizeSceneNarrationElevenLabs(params: {
   text: string;
   voiceIdOverride?: string;
+  isMonetizedOrCommercial?: boolean;
+  allowReserveOverride?: boolean;
   deps?: StudioVoiceDeps;
 }): Promise<{
   audioBase64: string;
@@ -439,6 +526,7 @@ export async function synthesizeSceneNarrationElevenLabs(params: {
   voiceId: string;
   modelId: string;
   providerUsed: "elevenlabs";
+  cachedReuse?: boolean;
 }> {
   const deps = params.deps ?? {};
   const apiKey = deps.apiKey ?? getElevenLabsConfig().apiKey;
@@ -453,8 +541,16 @@ export async function synthesizeSceneNarrationElevenLabs(params: {
   const voiceId = (params.voiceIdOverride || selected?.voiceId || "").trim();
   if (!voiceId) {
     throw new NarrationPausedError(
-      "No ElevenLabs narrator voice selected in Studio. Design and select a voice in /studio first.",
+      "No ElevenLabs narrator voice selected in Studio. Verify and select an accessible voice in /studio first.",
       "ELEVENLABS_VOICE_NOT_SELECTED"
+    );
+  }
+
+  const planTier = selected?.planTier || "free";
+  if (params.isMonetizedOrCommercial && planTier === "free") {
+    throw new NarrationPausedError(
+      "Your current plan does not include the commercial license. Review licensing before using this narration commercially.",
+      "NARRATION_LICENSE_WARNING"
     );
   }
 
@@ -467,60 +563,154 @@ export async function synthesizeSceneNarrationElevenLabs(params: {
   }
 
   const modelId = selected?.modelId || DEFAULT_HINDI_TTS_MODEL;
-  const fetchFn = deps.fetchFn ?? fetch;
-
-  const res = await fetchFn(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
-    {
-      method: "POST",
-      headers: {
-        "xi-api-key": apiKey,
-        "Content-Type": "application/json",
-        Accept: "audio/mpeg",
-      },
-      body: JSON.stringify({
-        text: cleanText,
-        model_id: modelId,
-        voice_settings: {
-          stability: 0.48,
-          similarity_boost: 0.78,
-          style: 0.35,
-          use_speaker_boost: true,
-        },
-      }),
-    }
-  );
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    const classified = classifyElevenLabsError(res.status, errText);
-    throw new NarrationPausedError(
-      `${classified.message} Job paused without substituting another narrator.`,
-      classified.code
-    );
-  }
-
-  const bytes = Buffer.from(await res.arrayBuffer());
-  if (bytes.byteLength === 0) {
-    throw new NarrationPausedError(
-      "ElevenLabs returned empty audio bytes.",
-      "ELEVENLABS_EMPTY_AUDIO"
-    );
-  }
-
-  if (selected) {
-    await (deps.write ?? defaultStore.write)({
-      ...selected,
-      estimatedCharsUsed: selected.estimatedCharsUsed + cleanText.length,
-    }).catch(() => {});
-  }
-
-  return {
-    audioBase64: bytes.toString("base64"),
-    contentType: res.headers.get("content-type") || "audio/mpeg",
-    characterCount: cleanText.length,
+  const voiceSettings = {
+    stability: 0.48,
+    similarity_boost: 0.78,
+    style: 0.35,
+    use_speaker_boost: true,
+  };
+  const outputFormat = "audio/mpeg";
+  const cacheKey = buildNarrationCacheKey({
+    text: cleanText,
     voiceId,
     modelId,
-    providerUsed: "elevenlabs",
-  };
+    voiceSettings,
+    outputFormat,
+  });
+
+  // Reuse cached audio without consuming ElevenLabs credits
+  const cached = await getCachedNarrationAudio(cacheKey, deps.cacheDeps);
+  if (cached) {
+    await recordLedgerEvent(
+      {
+        voiceId,
+        modelId,
+        charCount: cleanText.length,
+        status: "cached_reuse",
+      },
+      deps.ledgerDeps
+    ).catch(() => {});
+    return {
+      audioBase64: cached.audioBase64,
+      contentType: cached.contentType,
+      characterCount: cleanText.length,
+      voiceId,
+      modelId,
+      providerUsed: "elevenlabs",
+      cachedReuse: true,
+    };
+  }
+
+  // Check Free-tier credit ledger & safety reserve before calling ElevenLabs
+  const ledger = await readCreditLedger(deps.ledgerDeps);
+  const budget = evaluateCreditBudget({
+    charCount: cleanText.length,
+    modelId,
+    ledger,
+    allowReserveOverride: params.allowReserveOverride,
+  });
+  if (!budget.allowed) {
+    throw new NarrationPausedError(
+      budget.reason ||
+        "Your estimated remaining ElevenLabs credits are insufficient for this narration. The job has been paused.",
+      budget.code || "NARRATION_CREDITS_INSUFFICIENT"
+    );
+  }
+
+  const fetchFn = deps.fetchFn ?? fetch;
+
+  return withInFlightNarrationDedup(cacheKey, async () => {
+    const res = await fetchFn(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+          Accept: outputFormat,
+        },
+        body: JSON.stringify({
+          text: cleanText,
+          model_id: modelId,
+          voice_settings: voiceSettings,
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      const classified = classifyElevenLabsError(res.status, errText);
+      await recordLedgerEvent(
+        {
+          voiceId,
+          modelId,
+          charCount: cleanText.length,
+          status: "failed",
+          errorCode: classified.code,
+        },
+        deps.ledgerDeps
+      ).catch(() => {});
+
+      const friendlyMsg =
+        classified.code === "ELEVENLABS_VOICE_INACCESSIBLE" ||
+        (res.status === 402 && errText.toLowerCase().includes("library"))
+          ? "This voice is available in the ElevenLabs website but cannot be used through your current Free-tier API access. Choose another verified voice."
+          : `${classified.message} Job paused without substituting another narrator.`;
+      const finalCode =
+        res.status === 402 && errText.toLowerCase().includes("library")
+          ? "VOICE_PAID_PLAN_REQUIRED"
+          : classified.code;
+      throw new NarrationPausedError(friendlyMsg, finalCode);
+    }
+
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.byteLength === 0) {
+      throw new NarrationPausedError(
+        "ElevenLabs returned empty audio bytes.",
+        "ELEVENLABS_EMPTY_AUDIO"
+      );
+    }
+
+    const audioBase64 = bytes.toString("base64");
+    const contentType = res.headers.get("content-type") || outputFormat;
+
+    await saveCachedNarrationAudio(
+      {
+        cacheKey,
+        voiceId,
+        modelId,
+        characterCount: cleanText.length,
+        contentType,
+        audioBase64,
+      },
+      deps.cacheDeps
+    ).catch(() => {});
+
+    await recordLedgerEvent(
+      {
+        voiceId,
+        modelId,
+        charCount: cleanText.length,
+        status: "success",
+      },
+      deps.ledgerDeps
+    ).catch(() => {});
+
+    if (selected) {
+      await (deps.write ?? defaultStore.write)({
+        ...selected,
+        estimatedCharsUsed: selected.estimatedCharsUsed + cleanText.length,
+      }).catch(() => {});
+    }
+
+    return {
+      audioBase64,
+      contentType,
+      characterCount: cleanText.length,
+      voiceId,
+      modelId,
+      providerUsed: "elevenlabs",
+      cachedReuse: false,
+    };
+  });
 }

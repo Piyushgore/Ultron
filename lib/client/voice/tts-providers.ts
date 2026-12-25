@@ -124,14 +124,11 @@ export async function probeTtsProviders(
   kokoroWebSupported: boolean = isKokoroWebSupported(),
   browserSpeechSupported: boolean = isBrowserSpeechSupported()
 ): Promise<TtsProviderStatus[]> {
-  const [kokoroRes, piperRes, elevenRes] = await Promise.all([
+  const [kokoroRes, piperRes] = await Promise.all([
     fetchFn("/api/tts/kokoro", { method: "GET", cache: "no-store" })
       .then(async (r) => (r.ok ? r.json() : null))
       .catch(() => null),
     fetchFn("/api/tts/local", { method: "GET", cache: "no-store" })
-      .then(async (r) => (r.ok ? r.json() : null))
-      .catch(() => null),
-    fetchFn("/api/tts", { method: "GET", cache: "no-store" })
       .then(async (r) => (r.ok ? r.json() : null))
       .catch(() => null),
   ]);
@@ -151,20 +148,6 @@ export async function probeTtsProviders(
           ? undefined
           : "Local Kokoro ONNX is not available on this host.",
     kokoroVoices: Array.isArray(kokoroRes?.voices) ? kokoroRes.voices : [],
-  };
-
-  const elevenStatus: TtsProviderStatus = {
-    provider: "elevenlabs",
-    available: Boolean(elevenRes?.available),
-    label: "ElevenLabs (Free Quota)",
-    voiceLabel:
-      typeof elevenRes?.voiceLabel === "string"
-        ? elevenRes.voiceLabel
-        : "ElevenLabs",
-    reason:
-      typeof elevenRes?.reason === "string"
-        ? elevenRes.reason
-        : "ElevenLabs entitlement not verified.",
   };
 
   const piperStatus: TtsProviderStatus = {
@@ -211,7 +194,6 @@ export async function probeTtsProviders(
     kokoroStatus,
     kokoroWebStatus,
     piperStatus,
-    elevenStatus,
     browserStatus,
   ];
 }
@@ -222,6 +204,10 @@ export function selectActiveTtsProvider(
 ): TtsProviderStatus | null {
   const normalizedPref =
     preference === "browser_fallback" ? "browser_native" : preference;
+  if (normalizedPref === "elevenlabs") {
+    // ElevenLabs is reserved exclusively for YouTube Studio video narration
+    return null;
+  }
   if (normalizedPref !== "auto") {
     const preferred = statuses.find(
       (item) => item.provider === normalizedPref && item.available
@@ -233,7 +219,6 @@ export function selectActiveTtsProvider(
     "kokoro_local",
     "kokoro_web",
     "piper_local",
-    "elevenlabs",
     "browser_native",
   ];
   for (const id of priority) {
@@ -257,7 +242,7 @@ export class TtsSynthesisError extends Error {
 }
 
 export async function synthesizeRemoteAudioBlob(
-  provider: "kokoro_local" | "piper_local" | "elevenlabs",
+  provider: "kokoro_local" | "piper_local",
   text: string,
   rate: number,
   signal: AbortSignal,
@@ -265,16 +250,11 @@ export async function synthesizeRemoteAudioBlob(
   options?: {
     kokoroVoice?: string | null;
     candidateId?: string | null;
-    elevenlabsVoiceId?: string | null;
     mastering?: boolean;
   }
 ): Promise<Blob> {
   const endpoint =
-    provider === "kokoro_local"
-      ? "/api/tts/kokoro"
-      : provider === "elevenlabs"
-        ? "/api/tts"
-        : "/api/tts/local";
+    provider === "kokoro_local" ? "/api/tts/kokoro" : "/api/tts/local";
   const payload =
     provider === "kokoro_local"
       ? {
@@ -282,18 +262,12 @@ export async function synthesizeRemoteAudioBlob(
           rate,
           voice: options?.kokoroVoice || "am_michael",
         }
-      : provider === "piper_local"
-        ? {
-            text,
-            rate,
-            candidateId: options?.candidateId || undefined,
-            mastering: options?.mastering ?? true,
-          }
-        : {
-            text,
-            rate,
-            voiceId: options?.elevenlabsVoiceId || undefined,
-          };
+      : {
+          text,
+          rate,
+          candidateId: options?.candidateId || undefined,
+          mastering: options?.mastering ?? true,
+        };
   const res = await fetchFn(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

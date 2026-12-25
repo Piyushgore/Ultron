@@ -173,11 +173,9 @@ export function VoiceStatusBar(props: {
                   ? "Kokoro Browser ONNX"
                   : snapshot.activeTtsProvider === "piper_local"
                     ? "Piper Local"
-                    : snapshot.activeTtsProvider === "elevenlabs"
-                      ? "ElevenLabs"
-                      : snapshot.activeTtsProvider === "browser_native"
-                        ? "Browser Speech"
-                        : "Unavailable"}
+                    : snapshot.activeTtsProvider === "browser_native"
+                      ? "Browser Speech"
+                      : "Unavailable"}
               )
             </span>
           )}
@@ -224,11 +222,9 @@ export function VoiceStatusBar(props: {
                     ? "Kokoro ONNX (Browser WASM)"
                     : snapshot.activeTtsProvider === "piper_local"
                       ? "Piper TTS (Local)"
-                      : snapshot.activeTtsProvider === "elevenlabs"
-                        ? "ElevenLabs (Free Quota)"
-                        : snapshot.activeTtsProvider === "browser_native"
-                          ? "Browser Speech Synthesis"
-                          : "Unavailable"}
+                      : snapshot.activeTtsProvider === "browser_native"
+                        ? "Browser Speech Synthesis"
+                        : "Unavailable"}
               </span>
             </div>
             {snapshot.ttsAvailabilityReason && (
@@ -258,7 +254,11 @@ export function VoiceStatusBar(props: {
               >
                 <option value="auto">Auto (Best Available)</option>
                 {snapshot.ttsProviders
-                  .filter((p) => p.provider !== "browser_fallback")
+                  .filter(
+                    (p) =>
+                      p.provider !== "browser_fallback" &&
+                      p.provider !== "elevenlabs"
+                  )
                   .map((p) => (
                     <option key={p.provider} value={p.provider}>
                       {p.label} {p.available ? "" : "(Unavailable)"}
@@ -266,31 +266,6 @@ export function VoiceStatusBar(props: {
                   ))}
               </select>
             </label>
-
-            {(snapshot.settings.ttsProviderPreference === "elevenlabs" ||
-              snapshot.activeTtsProvider === "elevenlabs") && (
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] text-zinc-400">
-                  ElevenLabs Assistant Voice
-                </span>
-                <select
-                  value={
-                    snapshot.settings.elevenlabsVoiceId ||
-                    VOICE_PROVIDER_REGISTRY.elevenlabs.defaultVoiceId
-                  }
-                  onChange={(e) =>
-                    onUpdateSettings({ elevenlabsVoiceId: e.target.value })
-                  }
-                  className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1.5 text-xs text-zinc-200"
-                >
-                  {VOICE_PROVIDER_REGISTRY.elevenlabs.voices.map((ev) => (
-                    <option key={ev.id} value={ev.id}>
-                      {ev.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
 
             {(snapshot.settings.ttsProviderPreference === "browser_native" ||
               snapshot.activeTtsProvider === "browser_native") &&
