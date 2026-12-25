@@ -10,10 +10,14 @@ import { assessVideoGenerationProvider } from "@/lib/server/youtube-studio/produ
 import { generateYouTubeMetadataPackage } from "@/lib/server/youtube-studio/publishing/metadata";
 import {
   NarrationPausedError,
+  classifyElevenLabsError,
   designHindiNarratorPreviews,
+  getStudioVoiceStatus,
   saveSelectedHindiNarrator,
+  selectExistingElevenLabsVoice,
   synthesizeSceneNarrationElevenLabs,
   type StudioNarratorVoiceConfig,
+  type VoiceDesignStatus,
 } from "@/lib/server/youtube-studio/voice/elevenlabs-studio";
 
 test("Phase 6: ElevenLabs Voice Design previews, selection persistence, and Hindi synthesis", async () => {
@@ -164,4 +168,114 @@ test("Phase 6: Portrait 1080x1920 30fps invariant, external video API honesty, a
   });
   assert.equal(paused.status, "PAUSED");
   assert.equal(paused.retryEligible, true);
+});
+
+test("Phase 6: Voice Design 403 feature_not_available marks unavailable without retry and existing voice ID works for TTS", async () => {
+  const state: {
+    voice: StudioNarratorVoiceConfig | null;
+    designStatus: VoiceDesignStatus | null;
+  } = { voice: null, designStatus: null };
+  let designFetchCalls = 0;
+
+  const deps = {
+    apiKey: "sk_test_free_key",
+    read: async () => state.voice,
+    write: async (cfg: StudioNarratorVoiceConfig | null) => {
+      state.voice = cfg;
+    },
+    readDesignStatus: async () => state.designStatus,
+    writeDesignStatus: async (st: VoiceDesignStatus | null) => {
+      state.designStatus = st;
+    },
+    now: () => new Date("2026-12-25T10:00:00.000Z"),
+    fetchFn: (async (url: string | URL) => {
+      const u = String(url);
+      if (u.includes("/v1/text-to-voice/design")) {
+        designFetchCalls += 1;
+        return new Response(
+          JSON.stringify({
+            detail: {
+              status: "feature_not_available",
+              message: "Creating a voice through the API is only available on a paid plan.",
+            },
+          }),
+          { status: 403 }
+        );
+      }
+      if (u.includes("/v1/user/subscription")) {
+        return new Response(
+          JSON.stringify({ tier: "free", character_count: 500, character_limit: 10000 }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/v1/voices/")) {
+        return new Response(JSON.stringify({ voice_id: "nPczCjzI2devNBz1zQrb" }), {
+          status: 200,
+        });
+      }
+      if (u.includes("/v1/text-to-speech/")) {
+        return new Response(Buffer.from("FAKE_MP3_EXISTING_VOICE"), {
+          status: 200,
+          headers: { "Content-Type": "audio/mpeg" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  };
+
+  // 1. First call detects 403 feature_not_available and persists unavailable status
+  await assert.rejects(
+    () => designHindiNarratorPreviews({ deps }),
+    (err: unknown) =>
+      err instanceof NarrationPausedError &&
+      err.code === "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED"
+  );
+  assert.equal(designFetchCalls, 1);
+  assert.equal(state.designStatus?.available, false);
+
+  // 2. Subsequent call fails immediately without retrying the paid endpoint
+  await assert.rejects(
+    () => designHindiNarratorPreviews({ deps }),
+    (err: unknown) =>
+      err instanceof NarrationPausedError &&
+      err.code === "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED"
+  );
+  assert.equal(designFetchCalls, 1);
+
+  const statusAfter = await getStudioVoiceStatus(deps);
+  assert.equal(statusAfter.voiceDesignStatus.available, false);
+
+  // 3. Selecting an existing accessible voice ID persists securely and enables TTS
+  const selected = await selectExistingElevenLabsVoice({
+    voiceId: "nPczCjzI2devNBz1zQrb",
+    voiceName: "Brian (Accessible)",
+    deps,
+  });
+  assert.equal(selected.voiceId, "nPczCjzI2devNBz1zQrb");
+  assert.equal(state.voice?.voiceId, "nPczCjzI2devNBz1zQrb");
+
+  const tts = await synthesizeSceneNarrationElevenLabs({
+    text: "रात के तीन बजे सिस्टम जागा।",
+    deps,
+  });
+  assert.equal(tts.voiceId, "nPczCjzI2devNBz1zQrb");
+  assert.equal(tts.providerUsed, "elevenlabs");
+
+  // 4. Separate error classification for permissions, inaccessible voice, rate limit, and credits
+  assert.equal(
+    classifyElevenLabsError(401, JSON.stringify({ detail: { status: "missing_permissions" } })).code,
+    "ELEVENLABS_MISSING_PERMISSIONS"
+  );
+  assert.equal(
+    classifyElevenLabsError(404, JSON.stringify({ detail: { status: "voice_not_found" } })).code,
+    "ELEVENLABS_VOICE_INACCESSIBLE"
+  );
+  assert.equal(
+    classifyElevenLabsError(429, "rate_limit").code,
+    "ELEVENLABS_RATE_LIMITED"
+  );
+  assert.equal(
+    classifyElevenLabsError(400, JSON.stringify({ detail: { status: "quota_exceeded" } })).code,
+    "ELEVENLABS_QUOTA_EXCEEDED"
+  );
 });

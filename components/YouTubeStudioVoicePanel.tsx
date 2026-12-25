@@ -63,6 +63,12 @@ interface VoiceStatusResponse {
   defaultDescription: string;
   defaultSampleText: string;
   licensingNotice: string;
+  voiceDesignStatus?: {
+    available: boolean;
+    code?: string;
+    reason?: string;
+    checkedAt?: string;
+  };
   narrationSettings?: StudioNarrationSettings;
   providerStatuses?: StudioProviderStatus[];
   representativeScripts?: Record<"hindi" | "english" | "hinglish", string>;
@@ -72,6 +78,8 @@ export function YouTubeStudioVoicePanel() {
   const [status, setStatus] = useState<VoiceStatusResponse | null>(null);
   const [previews, setPreviews] = useState<VoicePreview[]>([]);
   const [testAudioUrl, setTestAudioUrl] = useState<string | null>(null);
+  const [manualVoiceId, setManualVoiceId] = useState("");
+  const [manualVoiceName, setManualVoiceName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -111,12 +119,46 @@ export function YouTubeStudioVoicePanel() {
         body: JSON.stringify({ action: "design_previews" }),
       });
       const data = await res.json();
+      if (data.status) {
+        setStatus(data.status as VoiceStatusResponse);
+      }
       if (!res.ok) {
         throw new Error(data.error || "Voice Design failed.");
       }
       setPreviews(data.previews || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Voice Design failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectExistingVoice = async (voiceId: string, voiceName?: string) => {
+    const cleanId = voiceId.trim();
+    if (!cleanId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "select_existing_voice",
+          voiceId: cleanId,
+          voiceName: voiceName?.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save ElevenLabs voice ID.");
+      }
+      if (data.status) setStatus(data.status as VoiceStatusResponse);
+      setManualVoiceId("");
+      setManualVoiceName("");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to save ElevenLabs voice ID."
+      );
     } finally {
       setBusy(false);
     }
@@ -411,9 +453,11 @@ export function YouTubeStudioVoicePanel() {
                 {status.selectedVoice.estimatedCharsUsed.toLocaleString()}
               </div>
             </div>
-          ) : (
+            ) : (
             <div className="text-amber-200">
-              No Hindi narrator voice selected yet. Generate 3 Voice Design previews and select one.
+              {status?.voiceDesignStatus?.available === false
+                ? "Voice Design is unavailable on the Free plan. Enter or select an existing accessible ElevenLabs voice ID below."
+                : "No Hindi narrator voice selected yet. Generate 3 Voice Design previews or select an existing accessible voice ID."}
             </div>
           )}
         </div>
@@ -421,7 +465,7 @@ export function YouTubeStudioVoicePanel() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || status?.voiceDesignStatus?.available === false}
             onClick={() => void handleDesignPreviews()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#00e5ff]/40 bg-[#00e5ff]/15 px-3 py-1.5 text-[11px] text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer disabled:opacity-40"
           >
@@ -430,7 +474,11 @@ export function YouTubeStudioVoicePanel() {
             ) : (
               <Sparkles className="h-3.5 w-3.5" />
             )}
-            <span>Design 3 Hindi Voice Previews</span>
+            <span>
+              {status?.voiceDesignStatus?.available === false
+                ? "Voice Design Unavailable (Paid Plan Required)"
+                : "Design 3 Hindi Voice Previews"}
+            </span>
           </button>
 
           {status?.selectedVoice && (
@@ -444,6 +492,45 @@ export function YouTubeStudioVoicePanel() {
               <span>Test Hindi Pronunciation</span>
             </button>
           )}
+        </div>
+      </div>
+
+      {status?.voiceDesignStatus?.available === false && (
+        <div className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
+          {status.voiceDesignStatus.reason ||
+            "ElevenLabs Voice Design requires a paid plan (403 feature_not_available). Existing accessible voices on your account continue to work normally."}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-white/10 bg-black/40 p-3 space-y-2">
+        <div className="text-[11px] font-semibold text-white">
+          Select Existing Accessible ElevenLabs Voice ID
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={manualVoiceId}
+            onChange={(e) => setManualVoiceId(e.target.value)}
+            placeholder="Paste accessible ElevenLabs voice_id (e.g. nPczCjzI2devNBz1zQrb)"
+            className="flex-1 min-w-[220px] rounded-lg border border-white/15 bg-[#090910] px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500"
+          />
+          <input
+            type="text"
+            value={manualVoiceName}
+            onChange={(e) => setManualVoiceName(e.target.value)}
+            placeholder="Label (optional)"
+            className="w-44 rounded-lg border border-white/15 bg-[#090910] px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500"
+          />
+          <button
+            type="button"
+            disabled={busy || !manualVoiceId.trim()}
+            onClick={() =>
+              void handleSelectExistingVoice(manualVoiceId, manualVoiceName)
+            }
+            className="rounded-lg border border-emerald-400/40 bg-emerald-400/15 px-3 py-1.5 text-[11px] text-emerald-200 hover:bg-emerald-400/25 cursor-pointer disabled:opacity-40"
+          >
+            Save Voice ID
+          </button>
         </div>
       </div>
 

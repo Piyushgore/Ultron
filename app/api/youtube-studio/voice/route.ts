@@ -4,6 +4,7 @@ import {
   designHindiNarratorPreviews,
   getStudioVoiceStatus,
   saveSelectedHindiNarrator,
+  selectExistingElevenLabsVoice,
   synthesizeSceneNarrationElevenLabs,
 } from "@/lib/server/youtube-studio/voice/elevenlabs-studio";
 import {
@@ -79,6 +80,27 @@ export async function POST(request: Request) {
       return NextResponse.json({ saved, status }, { status: 200 });
     }
 
+    if (action === "select_existing_voice") {
+      const voiceId = String(body?.voiceId || "").trim();
+      if (!voiceId) {
+        return NextResponse.json(
+          { error: "voiceId is required." },
+          { status: 400 }
+        );
+      }
+      const saved = await selectExistingElevenLabsVoice({
+        voiceId,
+        voiceName:
+          typeof body?.voiceName === "string" ? body.voiceName : undefined,
+      });
+      await saveStudioNarrationSettings({
+        defaultProvider: "elevenlabs",
+        voiceId: saved.voiceId,
+      }).catch(() => undefined);
+      const status = await getStudioVoiceStatus();
+      return NextResponse.json({ saved, status }, { status: 200 });
+    }
+
     if (action === "test_pronunciation") {
       const text = String(
         body?.text ||
@@ -147,9 +169,10 @@ export async function POST(request: Request) {
     );
   } catch (err) {
     if (err instanceof NarrationPausedError) {
+      const status = await getStudioVoiceStatus().catch(() => null);
       return NextResponse.json(
-        { error: err.message, code: err.code },
-        { status: 400 }
+        { error: err.message, code: err.code, status },
+        { status: err.code === "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED" ? 403 : 400 }
       );
     }
     const msg =

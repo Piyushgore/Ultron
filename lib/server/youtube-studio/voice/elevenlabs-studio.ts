@@ -6,6 +6,14 @@ import {
 } from "@/lib/server/vault-store";
 
 const STUDIO_VOICE_VAULT_KEY = "yt_studio_narrator_voice_v1";
+const STUDIO_VOICE_DESIGN_STATUS_KEY = "yt_studio_voice_design_status_v1";
+
+export interface VoiceDesignStatus {
+  available: boolean;
+  code?: string;
+  reason?: string;
+  checkedAt?: string;
+}
 
 export const DEFAULT_HINDI_VOICE_DESCRIPTION =
   "An exceptionally expressive, mature Indian male Hindi narrator with a deep, rich baritone, subtle natural rasp, authoritative cinematic presence, excellent Hindi pronunciation, controlled intensity, measured pacing and dramatic pauses. Intelligent, confident and suspenseful. Natural human delivery, not robotic, not exaggerated, not a radio advertisement.";
@@ -40,16 +48,114 @@ export interface StudioVoiceDeps {
   fetchFn?: typeof fetch;
   read?: () => Promise<StudioNarratorVoiceConfig | null>;
   write?: (cfg: StudioNarratorVoiceConfig | null) => Promise<void>;
+  readDesignStatus?: () => Promise<VoiceDesignStatus | null>;
+  writeDesignStatus?: (status: VoiceDesignStatus | null) => Promise<void>;
   now?: () => Date;
 }
 
-const defaultStore: Required<Pick<StudioVoiceDeps, "read" | "write">> = {
+const defaultStore: Required<
+  Pick<StudioVoiceDeps, "read" | "write" | "readDesignStatus" | "writeDesignStatus">
+> = {
   read: () =>
     readEncryptedVaultKey<StudioNarratorVoiceConfig>(STUDIO_VOICE_VAULT_KEY),
   write: async (cfg) => {
     await writeEncryptedVaultKey(STUDIO_VOICE_VAULT_KEY, cfg);
   },
+  readDesignStatus: () =>
+    readEncryptedVaultKey<VoiceDesignStatus>(STUDIO_VOICE_DESIGN_STATUS_KEY),
+  writeDesignStatus: async (status) => {
+    await writeEncryptedVaultKey(STUDIO_VOICE_DESIGN_STATUS_KEY, status);
+  },
 };
+
+export function classifyElevenLabsError(
+  status: number,
+  bodyText: string
+): { code: string; message: string; isFeatureNotAvailable: boolean } {
+  let detailStatus = "";
+  let detailCode = "";
+  let detailMsg = "";
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      detail?: { status?: string; code?: string; message?: string };
+    };
+    detailStatus = String(parsed?.detail?.status || "").toLowerCase();
+    detailCode = String(parsed?.detail?.code || "").toLowerCase();
+    detailMsg = String(parsed?.detail?.message || "");
+  } catch {
+    // plain text fallback
+  }
+
+  const lower = `${detailStatus} ${detailCode} ${detailMsg} ${bodyText}`.toLowerCase();
+
+  if (
+    status === 403 &&
+    (detailStatus === "feature_not_available" ||
+      detailCode === "feature_not_available" ||
+      lower.includes("feature_not_available") ||
+      lower.includes("paid plan"))
+  ) {
+    return {
+      code: "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED",
+      message:
+        "Voice Design is unavailable on the ElevenLabs Free plan (403 feature_not_available). Select an existing accessible ElevenLabs voice ID instead.",
+      isFeatureNotAvailable: true,
+    };
+  }
+
+  if (
+    detailStatus === "missing_permissions" ||
+    lower.includes("missing_permissions") ||
+    lower.includes("missing the permission")
+  ) {
+    return {
+      code: "ELEVENLABS_MISSING_PERMISSIONS",
+      message: `ElevenLabs API key lacks required permissions (${status}): ${detailMsg || bodyText.slice(0, 180)}`,
+      isFeatureNotAvailable: false,
+    };
+  }
+
+  if (
+    status === 404 ||
+    lower.includes("voice_not_found") ||
+    lower.includes("paid_plan_required") ||
+    lower.includes("library voices")
+  ) {
+    return {
+      code: "ELEVENLABS_VOICE_INACCESSIBLE",
+      message: `Selected ElevenLabs voice is inaccessible on this account (${status}): ${detailMsg || bodyText.slice(0, 180)}`,
+      isFeatureNotAvailable: false,
+    };
+  }
+
+  if (
+    lower.includes("quota_exceeded") ||
+    lower.includes("quota exceeded") ||
+    lower.includes("insufficient_credits") ||
+    lower.includes("character_limit") ||
+    lower.includes("exceeds your quota")
+  ) {
+    return {
+      code: "ELEVENLABS_QUOTA_EXCEEDED",
+      message: `ElevenLabs credits/quota insufficient (${status}): ${detailMsg || bodyText.slice(0, 180)}`,
+      isFeatureNotAvailable: false,
+    };
+  }
+
+  if (status === 429 || lower.includes("rate_limit") || lower.includes("too_many_requests")) {
+    return {
+      code: "ELEVENLABS_RATE_LIMITED",
+      message: `ElevenLabs rate limit reached (429): ${detailMsg || bodyText.slice(0, 180)}`,
+      isFeatureNotAvailable: false,
+    };
+  }
+
+  return {
+    code: "ELEVENLABS_API_ERROR",
+    message: `ElevenLabs request failed (${status}): ${detailMsg || bodyText.slice(0, 200)}`,
+    isFeatureNotAvailable: false,
+  };
+}
 
 export class NarrationPausedError extends Error {
   readonly code: string;
@@ -70,6 +176,9 @@ export async function getStudioVoiceStatus(deps: StudioVoiceDeps = {}) {
   const apiKey = deps.apiKey ?? getElevenLabsConfig().apiKey;
   const fetchFn = deps.fetchFn ?? fetch;
   const selectedVoice = await getSelectedStudioVoice(deps);
+  const storedDesignStatus = await (
+    deps.readDesignStatus ?? defaultStore.readDesignStatus
+  )().catch(() => null);
   const entitlement = await checkElevenLabsEntitlement(fetchFn, {
     apiKey,
     voiceId: selectedVoice?.voiceId || null,
@@ -83,6 +192,7 @@ export async function getStudioVoiceStatus(deps: StudioVoiceDeps = {}) {
   return {
     entitlement,
     selectedVoice,
+    voiceDesignStatus: storedDesignStatus ?? { available: true },
     defaultDescription: DEFAULT_HINDI_VOICE_DESCRIPTION,
     defaultSampleText: DEFAULT_HINDI_AUDITION_SAMPLE,
     modelId: selectedVoice?.modelId || DEFAULT_HINDI_TTS_MODEL,
@@ -103,6 +213,21 @@ export async function designHindiNarratorPreviews(params: {
     throw new NarrationPausedError(
       "ELEVENLABS_API_KEY is not configured on the server.",
       "ELEVENLABS_UNCONFIGURED"
+    );
+  }
+
+  const existingDesignStatus = await (
+    deps.readDesignStatus ?? defaultStore.readDesignStatus
+  )().catch(() => null);
+  if (
+    existingDesignStatus &&
+    existingDesignStatus.available === false &&
+    existingDesignStatus.code === "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED"
+  ) {
+    throw new NarrationPausedError(
+      existingDesignStatus.reason ||
+        "Voice Design is unavailable on the ElevenLabs Free plan (403 feature_not_available). Select an existing accessible ElevenLabs voice ID instead.",
+      "ELEVENLABS_VOICE_DESIGN_PAID_REQUIRED"
     );
   }
 
@@ -127,10 +252,16 @@ export async function designHindiNarratorPreviews(params: {
 
   if (!res.ok) {
     const bodyText = await res.text().catch(() => "");
-    throw new NarrationPausedError(
-      `ElevenLabs Voice Design failed (${res.status}): ${bodyText.slice(0, 220)}`,
-      res.status === 429 ? "ELEVENLABS_QUOTA_EXCEEDED" : "ELEVENLABS_DESIGN_ERROR"
-    );
+    const classified = classifyElevenLabsError(res.status, bodyText);
+    if (classified.isFeatureNotAvailable) {
+      await (deps.writeDesignStatus ?? defaultStore.writeDesignStatus)({
+        available: false,
+        code: classified.code,
+        reason: classified.message,
+        checkedAt: (deps.now ?? (() => new Date()))().toISOString(),
+      }).catch(() => {});
+    }
+    throw new NarrationPausedError(classified.message, classified.code);
   }
 
   const data = (await res.json()) as {
@@ -242,6 +373,61 @@ export async function saveSelectedHindiNarrator(params: {
   return saved;
 }
 
+export async function selectExistingElevenLabsVoice(params: {
+  voiceId: string;
+  voiceName?: string;
+  deps?: StudioVoiceDeps;
+}): Promise<StudioNarratorVoiceConfig> {
+  const deps = params.deps ?? {};
+  const apiKey = deps.apiKey ?? getElevenLabsConfig().apiKey;
+  if (!apiKey) {
+    throw new NarrationPausedError(
+      "ELEVENLABS_API_KEY is not configured on the server.",
+      "ELEVENLABS_UNCONFIGURED"
+    );
+  }
+
+  const cleanVoiceId = params.voiceId.trim();
+  if (!cleanVoiceId) {
+    throw new NarrationPausedError(
+      "An ElevenLabs voice ID is required.",
+      "ELEVENLABS_VOICE_NOT_SELECTED"
+    );
+  }
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  const entitlement = await checkElevenLabsEntitlement(fetchFn, {
+    apiKey,
+    voiceId: cleanVoiceId,
+  });
+  if (!entitlement.available) {
+    throw new NarrationPausedError(
+      entitlement.reason ||
+        `Voice '${cleanVoiceId}' is not accessible on the current ElevenLabs account.`,
+      "ELEVENLABS_VOICE_INACCESSIBLE"
+    );
+  }
+
+  const existing = await getSelectedStudioVoice(deps);
+  const saved: StudioNarratorVoiceConfig = {
+    voiceId: cleanVoiceId,
+    voiceName:
+      (params.voiceName || "").trim() || `ElevenLabs Voice (${cleanVoiceId})`,
+    description: "Existing accessible ElevenLabs voice selected by operator.",
+    modelId: existing?.modelId || DEFAULT_HINDI_TTS_MODEL,
+    selectedAt: (deps.now ?? (() => new Date()))().toISOString(),
+    planTier:
+      "tier" in entitlement && entitlement.tier
+        ? String(entitlement.tier)
+        : "free",
+    estimatedCharsUsed: existing?.estimatedCharsUsed ?? 0,
+    attributionRequired: true,
+  };
+
+  await (deps.write ?? defaultStore.write)(saved);
+  return saved;
+}
+
 export async function synthesizeSceneNarrationElevenLabs(params: {
   text: string;
   voiceIdOverride?: string;
@@ -307,15 +493,10 @@ export async function synthesizeSceneNarrationElevenLabs(params: {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    const code =
-      res.status === 429
-        ? "ELEVENLABS_QUOTA_EXCEEDED"
-        : res.status === 402 || res.status === 403
-          ? "ELEVENLABS_PLAN_RESTRICTED"
-          : "ELEVENLABS_TTS_ERROR";
+    const classified = classifyElevenLabsError(res.status, errText);
     throw new NarrationPausedError(
-      `ElevenLabs narration failed (${res.status}): ${errText.slice(0, 220)}. Job paused without substituting another narrator.`,
-      code
+      `${classified.message} Job paused without substituting another narrator.`,
+      classified.code
     );
   }
 
