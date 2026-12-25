@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { YouTubePublishingReview } from "@/components/YouTubePublishingReview";
 import type { StudioNotification } from "@/lib/server/youtube-studio/notifications";
+import type { ContentLanguage } from "@/lib/server/youtube-studio/language";
 import type {
   ContentIdea,
   ContentPlanState,
@@ -90,6 +91,14 @@ export function YouTubeProductionPanel() {
   });
   const [captionModeByIdea, setCaptionModeByIdea] = useState<
     Record<string, CaptionMode>
+  >({});
+  const [defaultLanguage, setDefaultLanguage] = useState<ContentLanguage>(() => {
+    if (typeof window === "undefined") return "english";
+    const saved = window.localStorage.getItem("ultron_studio_video_language");
+    return saved === "hindi" || saved === "hinglish" ? saved : "english";
+  });
+  const [languageByIdea, setLanguageByIdea] = useState<
+    Record<string, ContentLanguage>
   >({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -635,6 +644,8 @@ export function YouTubeProductionPanel() {
                 : presetByIdea[idea.id] || "final_landscape_1920x1080";
               const captionMode: CaptionMode =
                 captionModeByIdea[idea.id] || defaultCaptionMode;
+              const selectedLanguage: ContentLanguage =
+                languageByIdea[idea.id] || defaultLanguage;
               const isRunning = jobs.some(
                 (j) => j.ideaId === idea.id && ACTIVE_STATES.has(j.status)
               );
@@ -653,6 +664,29 @@ export function YouTubeProductionPanel() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Video Language"
+                      value={selectedLanguage}
+                      onChange={(e) => {
+                        const lang = e.target.value as ContentLanguage;
+                        setDefaultLanguage(lang);
+                        if (typeof window !== "undefined") {
+                          window.localStorage.setItem(
+                            "ultron_studio_video_language",
+                            lang
+                          );
+                        }
+                        setLanguageByIdea((prev) => ({
+                          ...prev,
+                          [idea.id]: lang,
+                        }));
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#090910] px-2 py-1 text-[11px] text-zinc-200"
+                    >
+                      <option value="english">Language: English</option>
+                      <option value="hindi">Language: Hindi</option>
+                      <option value="hinglish">Language: Hinglish</option>
+                    </select>
                     <select
                       aria-label="Caption Mode"
                       value={captionMode}
@@ -711,6 +745,7 @@ export function YouTubeProductionPanel() {
                           ideaId: idea.id,
                           preset: defaultPreset,
                           captionMode,
+                          languageOverride: selectedLanguage,
                         })
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[#ff3046]/50 bg-[#ff3046]/15 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-[#ff3046]/25 cursor-pointer disabled:opacity-40"

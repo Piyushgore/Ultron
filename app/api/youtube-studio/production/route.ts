@@ -84,10 +84,17 @@ export async function POST(request: Request) {
           : undefined;
       const captionMode: CaptionMode =
         body?.captionMode === "none" ? "none" : "word_by_word";
+      const languageOverride =
+        body?.languageOverride === "english" ||
+        body?.languageOverride === "hindi" ||
+        body?.languageOverride === "hinglish"
+          ? body.languageOverride
+          : undefined;
       const job = await startProductionForIdea({
         ideaId,
         preset,
         captionMode,
+        languageOverride,
         narrationProviderOverride,
         narrationVoiceOverride,
       });

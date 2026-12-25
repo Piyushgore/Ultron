@@ -7,6 +7,7 @@ import {
   selectProductionWorkerProvider,
 } from "../cloud/worker-provider";
 import { notifyJobReadyForReview } from "../notifications";
+import type { ContentLanguage } from "../language";
 import { generateYouTubeMetadataPackage } from "../publishing/metadata";
 import { readPersistedStrategy } from "../strategy/store";
 import type { ContentIdea } from "../strategy/types";
@@ -141,7 +142,11 @@ export async function runProductionPipeline(
         error: undefined,
       });
       const { script, researchSummary, languageStrategy, soundDesignPlan } =
-        await generateOriginalProductionScript(idea, deps.scriptDeps);
+        await generateOriginalProductionScript(idea, {
+          ...deps.scriptDeps,
+          languageOverride:
+            deps.scriptDeps?.languageOverride ?? job.narrationLanguage,
+        });
       job = await persistStage({
         status: "SCRIPTING",
         progressPct: 25,
@@ -299,6 +304,7 @@ export async function startProductionForIdea(
     ideaId: string;
     preset?: RenderPresetId;
     captionMode?: CaptionMode;
+    languageOverride?: ContentLanguage;
     runSynchronously?: boolean;
     narrationProviderOverride?:
       | "elevenlabs"
@@ -347,7 +353,16 @@ export async function startProductionForIdea(
   const captionMode: CaptionMode =
     params.captionMode === "none" ? "none" : "word_by_word";
   const nowIso = nowFn().toISOString();
-  const langStrategy = idea.productionBrief.languageStrategy;
+  const langStrategy = params.languageOverride
+    ? {
+        narrationLanguage: params.languageOverride,
+        subtitleLanguage: params.languageOverride,
+        onScreenTextLanguage: params.languageOverride,
+        titleLanguage: params.languageOverride,
+        descriptionLanguage: params.languageOverride,
+        languageSelectionReason: `Explicitly set by user (${params.languageOverride}).`,
+      }
+    : idea.productionBrief.languageStrategy;
   const job: ProductionJob = {
     id: `prod-${crypto.randomUUID().slice(0, 8)}`,
     ideaId: idea.id,

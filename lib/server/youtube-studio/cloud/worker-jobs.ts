@@ -143,7 +143,9 @@ export async function prepareAndDispatchCloudJob(params: {
     languageSelectionReason: params.job.languageSelectionReason,
   };
   if (!script) {
-    const generated = await generateOriginalProductionScript(idea);
+    const generated = await generateOriginalProductionScript(idea, {
+      languageOverride: languageFields.narrationLanguage,
+    });
     script = generated.script;
     researchSummary = generated.researchSummary;
     soundDesignPlan = soundDesignPlan ?? generated.soundDesignPlan;

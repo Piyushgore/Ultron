@@ -5,6 +5,7 @@ import {
   validateScriptLanguageConsistency,
 } from "../lib/server/youtube-studio/language-validator";
 import { validateProductionScript } from "../lib/server/youtube-studio/production/scene-planner";
+import { generateOriginalProductionScript } from "../lib/server/youtube-studio/production/script-generator";
 import { startProductionForIdea } from "../lib/server/youtube-studio/production/service";
 import {
   assertShortsPortraitSpec,
@@ -195,4 +196,77 @@ test("startProductionForIdea locks 9:16 Shorts to 1080x1920 and persists caption
   assert.equal(job.preset, "final_shorts_1080x1920");
   assert.equal(job.aspectRatio, "9:16");
   assert.equal(job.captionMode, "none");
+});
+
+test("languageOverride lets operator force Hindi/English/Hinglish over ULTRON suggestion", async () => {
+  let saved: ProductionJob[] = [];
+  const fakeIdea = {
+    id: "idea-p7-lang",
+    title: "How Neural Networks See",
+    concept: "Explain neural feature maps visually",
+    topic: "AI Vision",
+    format: "3d_animated_short",
+    pillar: "unknown_facts",
+    targetAudience: "Tech curious viewers",
+    suggestedDurationSeconds: 45,
+    creativeDirection: "Neural nodes and optics",
+    whySelected: "Strong retention potential",
+    supportingEvidence: [],
+    expectedDifficulty: "medium",
+    status: "approved",
+    confidenceScore: 85,
+    productionBrief: {
+      originalConcept: "Explain neural feature maps",
+      scriptRequirements: "3 crisp scenes",
+      sceneShotPlanRequirements: "3 portrait scenes",
+      visualStyleDirection: "Neural nodes and optics",
+      narrationRequirements: "Authoritative",
+      targetAspectRatio: "9:16",
+      targetDurationSeconds: 45,
+      subtitleRequirements: "Word-by-word portrait captions",
+      assetRequirements: ["neural_mesh_nodes"],
+      qualityCriteria: ["1080x1920 portrait"],
+      languageStrategy: {
+        narrationLanguage: "english",
+        subtitleLanguage: "english",
+        onScreenTextLanguage: "english",
+        titleLanguage: "english",
+        descriptionLanguage: "english",
+        languageSelectionReason: "ULTRON auto-selected english",
+      },
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  } as unknown as ContentIdea;
+
+  const job = await startProductionForIdea(
+    {
+      ideaId: fakeIdea.id,
+      languageOverride: "hindi",
+      runSynchronously: false,
+    },
+    {
+      getIdeaById: async () => fakeIdea,
+      storeDeps: {
+        read: async () => saved,
+        write: async (jobs) => {
+          saved = jobs;
+        },
+      },
+    }
+  );
+
+  assert.equal(job.narrationLanguage, "hindi");
+  assert.equal(job.subtitleLanguage, "hindi");
+  assert.equal(job.onScreenTextLanguage, "hindi");
+  assert.equal(job.titleLanguage, "hindi");
+  assert.equal(job.descriptionLanguage, "hindi");
+  assert.match(job.languageSelectionReason || "", /Explicitly set by user/i);
+
+  const generated = await generateOriginalProductionScript(fakeIdea, {
+    generateWithAi: async () => null,
+    languageOverride: "hinglish",
+  });
+  assert.equal(generated.languageStrategy.narrationLanguage, "hinglish");
+  assert.equal(generated.script.languageValidation?.targetLanguage, "hinglish");
 });

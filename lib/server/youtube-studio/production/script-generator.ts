@@ -1,5 +1,9 @@
 import { routeTextTask } from "@/lib/server/ai/router";
-import { selectOptimalLanguage, type LanguageStrategy } from "../language";
+import {
+  selectOptimalLanguage,
+  type ContentLanguage,
+  type LanguageStrategy,
+} from "../language";
 import { enforceScriptLanguageConsistency } from "../language-validator";
 import type { ContentIdea } from "../strategy/types";
 import { validateProductionScript } from "./scene-planner";
@@ -12,6 +16,7 @@ import type {
 
 export interface ScriptGeneratorDeps {
   generateWithAi?: (prompt: string) => Promise<string | null>;
+  languageOverride?: ContentLanguage;
 }
 
 export function buildSoundDesignPlan(
@@ -322,13 +327,21 @@ export async function generateOriginalProductionScript(
   languageStrategy: LanguageStrategy;
   soundDesignPlan: SoundDesignPlan;
 }> {
-  const languageStrategy =
-    idea.productionBrief.languageStrategy ??
-    selectOptimalLanguage({
-      topic: idea.topic,
-      format: idea.format,
-      isExperiment: idea.isExperiment,
-    });
+  const languageStrategy: LanguageStrategy = deps.languageOverride
+    ? {
+        narrationLanguage: deps.languageOverride,
+        subtitleLanguage: deps.languageOverride,
+        onScreenTextLanguage: deps.languageOverride,
+        titleLanguage: deps.languageOverride,
+        descriptionLanguage: deps.languageOverride,
+        languageSelectionReason: `Explicitly set by user (${deps.languageOverride}).`,
+      }
+    : (idea.productionBrief.languageStrategy ??
+      selectOptimalLanguage({
+        topic: idea.topic,
+        format: idea.format,
+        isExperiment: idea.isExperiment,
+      }));
 
   const researchSummary = `Topic: ${idea.topic} | Format: ${idea.format} | Language: ${languageStrategy.narrationLanguage} | Target: ${idea.productionBrief.targetAspectRatio} (${idea.productionBrief.targetDurationSeconds}s). Grounded strictly in approved ProductionBrief without fabricating external stats.`;
 
