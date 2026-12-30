@@ -1708,3 +1708,137 @@ test("Phase 3 ULTRON speaks first: greeting triggered once after answer+connecte
     await new Promise<void>((resolve) => mockCloud.close(() => resolve()));
   }
 });
+
+test("Proxy authorizes /api/voip/host/poll & /ack with host bearer, preserves /api/voip/turn & Core lock, and VoIP host polls immediately and recovers from HTTP errors", async () => {
+  const http = await import("node:http");
+  const nodePath = await import("node:path");
+  const { NextRequest } = await import("next/server");
+  const { proxy } = await import("../proxy");
+  const { createVoipServer } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "server.mjs")
+  )) as {
+    createVoipServer: (cfg: Record<string, unknown>) => {
+      server: import("node:http").Server;
+    };
+  };
+
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    ULTRON_ACCESS_PASSCODE: process.env.ULTRON_ACCESS_PASSCODE,
+    ULTRON_VOIP_ADMIN_TOKEN: process.env.ULTRON_VOIP_ADMIN_TOKEN,
+    ULTRON_VOIP_SECRET: process.env.ULTRON_VOIP_SECRET,
+  };
+
+  try {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    process.env.ULTRON_ACCESS_PASSCODE = "test-passcode-1234";
+    process.env.ULTRON_VOIP_ADMIN_TOKEN = "host-admin-secret-987654";
+    process.env.ULTRON_VOIP_SECRET = "voip-secret-1234567890";
+
+    // 1. Valid host bearer passes /api/voip/host/poll and /api/voip/host/ack
+    for (const p of ["/api/voip/host/poll", "/api/voip/host/ack"]) {
+      const okRes = proxy(
+        new NextRequest(`https://ultron.example.com${p}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer host-admin-secret-987654" },
+        })
+      );
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get("x-middleware-next"), "1");
+
+      // Invalid/missing token rejected with 401
+      const badRes = proxy(
+        new NextRequest(`https://ultron.example.com${p}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer wrong-token" },
+        })
+      );
+      assert.equal(badRes.status, 401);
+      const badJson = (await badRes.json()) as { code?: string };
+      assert.equal(badJson.code, "INVALID_VOIP_HOST_TOKEN");
+
+      const missingRes = proxy(
+        new NextRequest(`https://ultron.example.com${p}`, { method: "POST" })
+      );
+      assert.equal(missingRes.status, 401);
+    }
+
+    // 2. /api/voip/turn still requires dual-factor session proof
+    const turnNoSession = proxy(
+      new NextRequest("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: { Authorization: "Bearer host-admin-secret-987654" },
+      })
+    );
+    assert.equal(turnNoSession.status, 401);
+    assert.equal(((await turnNoSession.json()) as { code?: string }).code, "LOCKED");
+
+    // 3. Unrelated /api/voip/call, /api/voip/status, and /api/chat remain Core-locked
+    for (const lockedPath of ["/api/voip/call", "/api/voip/status", "/api/chat"]) {
+      const lockedRes = proxy(
+        new NextRequest(`https://ultron.example.com${lockedPath}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer host-admin-secret-987654" },
+        })
+      );
+      assert.equal(lockedRes.status, 401);
+      assert.equal(((await lockedRes.json()) as { code?: string }).code, "LOCKED");
+    }
+
+    // 4. VoIP host polls immediately on startup, logs HTTP errors safely, and keeps polling after 401/500
+    let pollHits = 0;
+    const mockCloud = http.createServer((req, res) => {
+      if (req.url === "/api/voip/host/poll") {
+        pollHits += 1;
+        if (pollHits === 1) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Locked", code: "LOCKED" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, call: null }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockCloud.listen(0, "127.0.0.1", resolve));
+    const cloudPort = (mockCloud.address() as import("node:net").AddressInfo).port;
+
+    const origLog = console.log;
+    const capturedLogs: string[] = [];
+    console.log = (...args: unknown[]) => {
+      capturedLogs.push(args.map((a) => String(a)).join(" "));
+    };
+
+    const { server: voipServer } = createVoipServer({
+      host: "127.0.0.1",
+      port: 0,
+      voipSecret: "voip-secret-1234567890",
+      adminToken: "super-secret-admin-token-xyz",
+      appUrl: `http://127.0.0.1:${cloudPort}`,
+      enablePolling: true,
+      pollIntervalIdleMs: 35,
+      pollIntervalActiveMs: 25,
+    });
+
+    try {
+      await new Promise<void>((resolve) => voipServer.listen(0, "127.0.0.1", resolve));
+      await new Promise((r) => setTimeout(r, 95));
+      assert.ok(pollHits >= 2, `Expected immediate initial poll + adaptive retry, got ${pollHits}`);
+      const logJoined = capturedLogs.join("\n");
+      assert.equal(logJoined.includes("outbound.poll_http_error"), true);
+      assert.equal(logJoined.includes("outbound.heartbeat_ok"), true);
+      assert.equal(logJoined.includes("super-secret-admin-token-xyz"), false);
+    } finally {
+      console.log = origLog;
+      await new Promise<void>((resolve) => voipServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockCloud.close(() => resolve()));
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else (process.env as Record<string, string | undefined>)[k] = v;
+    }
+  }
+});

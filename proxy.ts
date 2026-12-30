@@ -2,7 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getAccessPasscodeConfig } from "@/lib/env";
 import { ULTRON_AUTH_COOKIE, verifySignedAuthToken } from "@/lib/server/auth";
 import { verifyAgentProxyHeaders } from "@/lib/server/computer/agent-auth";
-import { verifyVoipTurnAuthRequest } from "@/lib/server/voip/tokens";
+import {
+  verifyVoipHostAdminBearer,
+  verifyVoipTurnAuthRequest,
+} from "@/lib/server/voip/tokens";
 
 const PUBLIC_API_PREFIXES = [
   "/api/health",
@@ -40,6 +43,18 @@ export function proxy(request: NextRequest) {
   // Linux VoIP host turn endpoint authenticates via dual-factor host bearer + signed Core user session proof
   if (pathname === "/api/voip/turn") {
     const check = verifyVoipTurnAuthRequest(request);
+    if (!check.ok) {
+      return NextResponse.json(
+        { error: check.error, code: check.code },
+        { status: check.status }
+      );
+    }
+    return NextResponse.next();
+  }
+
+  // Linux VoIP host poll/ack endpoints authenticate via host admin bearer token
+  if (pathname === "/api/voip/host/poll" || pathname === "/api/voip/host/ack") {
+    const check = verifyVoipHostAdminBearer(request);
     if (!check.ok) {
       return NextResponse.json(
         { error: check.error, code: check.code },

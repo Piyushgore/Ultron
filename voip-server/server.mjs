@@ -268,7 +268,7 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
-      await fetch(`${cfg.appUrl}/api/voip/host/ack`, {
+      const res = await fetch(`${cfg.appUrl}/api/voip/host/ack`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -277,6 +277,14 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
         body: JSON.stringify({ callId, hostId, status, reason, error }),
         signal: controller.signal,
       });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        const code =
+          typeof errJson?.code === "string"
+            ? errJson.code.slice(0, 64)
+            : `HTTP_${res.status}`;
+        logVoip("outbound.ack_http_error", { callId, status, httpStatus: res.status, code });
+      }
     } catch (err) {
       logVoip("outbound.ack_error", {
         callId,
@@ -407,9 +415,22 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
         }),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        const code =
+          typeof errJson?.code === "string"
+            ? errJson.code.slice(0, 64)
+            : `HTTP_${res.status}`;
+        logVoip("outbound.poll_http_error", { status: res.status, code });
+        return null;
+      }
       const data = await res.json().catch(() => ({}));
       const claimed = data?.call;
+      logVoip("outbound.heartbeat_ok", {
+        hostId,
+        connectedClients: peers.size,
+        hasClaimedCall: Boolean(claimed && claimed.callId),
+      });
       if (!claimed || !claimed.callId) return null;
 
       const started = callManager.startOutboundToAndroid(
@@ -1115,7 +1136,9 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
   });
 
   if (cfg.appUrl && cfg.adminToken && cfg.enablePolling !== false) {
-    scheduleNextPoll();
+    void pollOutboundCallsOnce().finally(() => {
+      scheduleNextPoll();
+    });
   }
 
   server.on("close", () => {
