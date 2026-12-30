@@ -9,9 +9,13 @@ export async function POST(request: Request) {
   }
 
   const cfg = getVoipConfig();
-  if (!cfg.configured) {
+  if (!cfg.httpAdminConfigured) {
     return NextResponse.json(
-      { error: "VoIP server is not configured." },
+      {
+        error:
+          "Incoming laptop-to-Android calls are not yet available through the HTTP route in Tailnet-only mode (ULTRON_VOIP_HTTP_URL is not configured; Redis outbound queue required).",
+        code: "VOIP_HTTP_UNAVAILABLE_TAILNET_ONLY",
+      },
       { status: 503 }
     );
   }

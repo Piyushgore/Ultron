@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import test from "node:test";
 import {
+  getVoipConfig,
   issueVoipCallToken,
   verifyVoipCallToken,
 } from "../lib/server/voip/tokens";
@@ -437,5 +438,110 @@ test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and s
   } finally {
     await hostPeer?.close();
     await clientPc.close();
+  }
+});
+
+test("VoIP config readiness flags & routes work in Tailnet-only mode without ULTRON_VOIP_HTTP_URL", async () => {
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    ULTRON_ACCESS_PASSCODE: process.env.ULTRON_ACCESS_PASSCODE,
+    ULTRON_ACCESS_PASSCODE_HASH: process.env.ULTRON_ACCESS_PASSCODE_HASH,
+    ULTRON_VOIP_HTTP_URL: process.env.ULTRON_VOIP_HTTP_URL,
+    ULTRON_VOIP_WS_URL: process.env.ULTRON_VOIP_WS_URL,
+    ULTRON_VOIP_SECRET: process.env.ULTRON_VOIP_SECRET,
+    ULTRON_VOIP_ADMIN_TOKEN: process.env.ULTRON_VOIP_ADMIN_TOKEN,
+  };
+
+  try {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+    delete process.env.ULTRON_ACCESS_PASSCODE;
+    delete process.env.ULTRON_ACCESS_PASSCODE_HASH;
+
+    // State 1: Missing WS_URL / SECRET -> all flags false
+    delete process.env.ULTRON_VOIP_HTTP_URL;
+    delete process.env.ULTRON_VOIP_WS_URL;
+    delete process.env.ULTRON_VOIP_SECRET;
+    delete process.env.ULTRON_VOIP_ADMIN_TOKEN;
+    const unconfigured = getVoipConfig();
+    assert.equal(unconfigured.wsConfigured, false);
+    assert.equal(unconfigured.turnConfigured, false);
+    assert.equal(unconfigured.httpAdminConfigured, false);
+
+    const tokenRoute = await import("../app/api/voip/token/route");
+    const statusRoute = await import("../app/api/voip/status/route");
+    const callRoute = await import("../app/api/voip/call/route");
+
+    const tokFailRes = await tokenRoute.POST(
+      new Request("http://localhost/api/voip/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "android_client" }),
+      })
+    );
+    assert.equal(tokFailRes.status, 503);
+
+    // State 2: Tailnet-only (WS_URL + SECRET + ADMIN_TOKEN, NO HTTP_URL)
+    process.env.ULTRON_VOIP_WS_URL = "wss://mint-laptop.tail1234.ts.net/ws";
+    process.env.ULTRON_VOIP_SECRET = "tailnet-only-secret-at-least-32-chars!";
+    process.env.ULTRON_VOIP_ADMIN_TOKEN = "tailnet-only-admin-at-least-32-chars!";
+
+    const tailnetOnly = getVoipConfig();
+    assert.equal(tailnetOnly.wsConfigured, true);
+    assert.equal(tailnetOnly.turnConfigured, true);
+    assert.equal(tailnetOnly.httpAdminConfigured, false);
+    assert.equal(tailnetOnly.configured, false);
+
+    // Token route succeeds without HTTP_URL and never exposes secrets
+    const tokOkRes = await tokenRoute.POST(
+      new Request("http://localhost/api/voip/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "android_client" }),
+      })
+    );
+    assert.equal(tokOkRes.status, 200);
+    const tokBodyText = await tokOkRes.text();
+    assert.doesNotMatch(tokBodyText, /tailnet-only-secret/);
+    assert.doesNotMatch(tokBodyText, /tailnet-only-admin/);
+    const tokJson = JSON.parse(tokBodyText) as { token: string; wsUrl: string };
+    assert.equal(tokJson.wsUrl, "wss://mint-laptop.tail1234.ts.net/ws");
+    assert.ok(tokJson.token.startsWith("v1."));
+
+    // Status route reports wsConfigured honestly without attempting HTTP fetch
+    const statusRes = await statusRoute.GET();
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as {
+      configured: boolean;
+      online: boolean;
+      reason: string;
+    };
+    assert.equal(statusJson.configured, true);
+    assert.equal(statusJson.online, false);
+    assert.match(statusJson.reason, /Tailnet-only mode/i);
+
+    // Call route honestly reports HTTP incoming-call limitation
+    const callRes = await callRoute.POST(
+      new Request("http://localhost/api/voip/call", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Check-in" }),
+      })
+    );
+    assert.equal(callRes.status, 503);
+    const callJson = (await callRes.json()) as { code?: string };
+    assert.equal(callJson.code, "VOIP_HTTP_UNAVAILABLE_TAILNET_ONLY");
+
+    // State 3: Full config with HTTP_URL
+    process.env.ULTRON_VOIP_HTTP_URL = "https://mint-laptop.tail1234.ts.net";
+    const fullCfg = getVoipConfig();
+    assert.equal(fullCfg.wsConfigured, true);
+    assert.equal(fullCfg.turnConfigured, true);
+    assert.equal(fullCfg.httpAdminConfigured, true);
+    assert.equal(fullCfg.configured, true);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else (process.env as Record<string, string | undefined>)[k] = v;
+    }
   }
 });

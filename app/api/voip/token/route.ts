@@ -10,11 +10,11 @@ export async function POST(request: Request) {
   }
 
   const cfg = getVoipConfig();
-  if (!cfg.configured) {
+  if (!cfg.wsConfigured) {
     return NextResponse.json(
       {
         error:
-          "Linux VoIP server is not configured (set ULTRON_VOIP_HTTP_URL, ULTRON_VOIP_WS_URL, ULTRON_VOIP_SECRET, and ULTRON_VOIP_ADMIN_TOKEN).",
+          "Linux VoIP WebSocket is not configured (set ULTRON_VOIP_WS_URL and ULTRON_VOIP_SECRET).",
         code: "VOIP_NOT_CONFIGURED",
       },
       { status: 503 }

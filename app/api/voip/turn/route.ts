@@ -21,7 +21,7 @@ function verifyVoipAdminAuth(request: Request, expectedToken: string): boolean {
 
 export async function POST(request: Request) {
   const cfg = getVoipConfig();
-  if (!cfg.adminToken || !verifyVoipAdminAuth(request, cfg.adminToken)) {
+  if (!cfg.turnConfigured || !verifyVoipAdminAuth(request, cfg.adminToken)) {
     return NextResponse.json({ error: "Unauthorized VoIP turn request." }, { status: 401 });
   }
 

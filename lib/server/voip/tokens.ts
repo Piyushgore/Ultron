@@ -10,9 +10,15 @@ export function getVoipConfig() {
   const secret = (process.env.ULTRON_VOIP_SECRET || "").trim();
   const adminToken = (process.env.ULTRON_VOIP_ADMIN_TOKEN || "").trim();
 
+  const wsConfigured = Boolean(wsUrl && secret);
+  const turnConfigured = Boolean(adminToken);
+  const httpAdminConfigured = Boolean(httpUrl && adminToken);
   const configured = Boolean(httpUrl && wsUrl && secret && adminToken);
   return {
     configured,
+    wsConfigured,
+    turnConfigured,
+    httpAdminConfigured,
     httpUrl,
     wsUrl,
     secret,

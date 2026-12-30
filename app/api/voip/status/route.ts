@@ -10,13 +10,15 @@ export async function GET() {
   }
 
   const cfg = getVoipConfig();
-  if (!cfg.configured) {
+  if (!cfg.httpAdminConfigured) {
     const status: VoipServerStatus = {
       online: false,
       laptopReachable: false,
-      configured: false,
-      reason:
-        "VoIP server environment variables are not configured on this backend.",
+      configured: cfg.wsConfigured,
+      ...(cfg.wsConfigured ? { wsUrl: cfg.wsUrl } : {}),
+      reason: cfg.wsConfigured
+        ? "Direct HTTP status check is unavailable in Tailnet-only mode (ULTRON_VOIP_HTTP_URL not set). Android-to-Linux WebRTC calling via WS_URL remains available."
+        : "VoIP WebSocket environment variables (ULTRON_VOIP_WS_URL and ULTRON_VOIP_SECRET) are not configured.",
     };
     return NextResponse.json(status, {
       status: 200,
