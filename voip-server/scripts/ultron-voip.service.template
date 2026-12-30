@@ -10,8 +10,8 @@ WorkingDirectory=__REPO_DIR__
 Environment=NODE_ENV=production
 Restart=always
 RestartSec=3
-MemoryMax=128M
-CPUQuota=35%
+MemoryMax=512M
+CPUQuota=80%
 StandardOutput=journal
 StandardError=journal
 

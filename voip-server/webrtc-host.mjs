@@ -1,5 +1,5 @@
 import { MediaStreamTrack, RTCPeerConnection, RtpHeader, RtpPacket, usePCMU } from "werift";
-import { SpeechUtteranceBuffer, parseWavTo8kMulawFrames } from "./audio-codec.mjs";
+import { SpeechUtteranceBuffer, inspectWavAndEncode8kMulawFrames } from "./audio-codec.mjs";
 
 export function normalizeIceCandidateString(raw) {
   if (typeof raw !== "string") return "";
@@ -151,38 +151,52 @@ export class UltronWebRtcHostPeer {
   async streamWavAsRtp(wavBuffer) {
     if (this.closed) return;
     this.stopPlayback();
-    const frames = parseWavTo8kMulawFrames(wavBuffer);
+    const parsed = inspectWavAndEncode8kMulawFrames(wavBuffer);
+    const frames = parsed.frames;
     if (frames.length === 0) return;
 
+    const firstTs = this.rtpTimestamp >>> 0;
     logVoip("webrtc.outbound_rtp_start", {
       callId: this.callId,
       frames: frames.length,
       wavBytes: wavBuffer.length,
+      sampleRate: parsed.sampleRate,
+      channels: parsed.channels,
+      durationSec: parsed.durationSec,
+      firstRtpTimestamp: firstTs,
     });
     this.isPlayingAudio = true;
     this.vad.reset();
 
     await new Promise((resolve) => {
       let idx = 0;
+      let bytesSent = 0;
+      let lastTs = firstTs;
       this.playbackTimer = setInterval(() => {
         if (this.closed || idx >= frames.length) {
           this.stopPlayback();
           logVoip("webrtc.outbound_rtp_done", {
             callId: this.callId,
             sentFrames: idx,
+            bytesSent,
+            firstRtpTimestamp: firstTs,
+            lastRtpTimestamp: lastTs,
           });
           resolve();
           return;
         }
+        const ts = this.rtpTimestamp >>> 0;
+        lastTs = ts;
         const header = new RtpHeader({
           payloadType: 0, // PCMU
           sequenceNumber: this.seqNum & 0xffff,
-          timestamp: this.rtpTimestamp >>> 0,
+          timestamp: ts,
           ssrc: this.ssrc,
           marker: idx === 0,
         });
         const pkt = new RtpPacket(header, frames[idx]);
         this.outTrack.writeRtp(pkt);
+        bytesSent += frames[idx].length;
         this.seqNum += 1;
         this.rtpTimestamp += 160;
         idx += 1;

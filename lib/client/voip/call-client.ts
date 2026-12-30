@@ -219,25 +219,27 @@ export class UltronVoipClient {
       if (!this.remoteAudio && typeof Audio !== "undefined") {
         this.remoteAudio = new Audio();
         this.remoteAudio.autoplay = true;
+        this.remoteAudio.setAttribute("playsinline", "true");
       }
       if (this.remoteAudio && e.track) {
         const stream = resolveRemoteAudioStream(e.streams, e.track);
         this.remoteAudio.srcObject = stream;
         this.remoteAudio.muted = !this.snapshot.speakerEnabled;
-        void this.remoteAudio
-          .play()
-          .then(() => {
+        this.remoteAudio.volume = 1;
+        void (async () => {
+          try {
+            await this.remoteAudio?.play();
             if (this.snapshot.audioPlaybackBlocked) {
               this.emit({ audioPlaybackBlocked: false, lastError: null });
             }
-          })
-          .catch(() => {
+          } catch {
             this.emit({
               audioPlaybackBlocked: true,
               lastError:
                 "Audio playback was blocked by browser autoplay policy. Tap 'Enable Audio' to hear ULTRON.",
             });
-          });
+          }
+        })();
       }
     };
 

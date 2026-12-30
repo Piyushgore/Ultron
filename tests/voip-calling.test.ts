@@ -349,7 +349,7 @@ test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and s
         setRemoteDescription: (d: unknown) => Promise<void>;
         addIceCandidate: (c: unknown) => Promise<void>;
         close: () => Promise<void>;
-        ontrack: (evt: { track: { onReceiveRtp: { subscribe: (fn: () => void) => void } } }) => void;
+        ontrack: (evt: { track: { onReceiveRtp: { subscribe: (fn: (pkt: { payload: Buffer }) => void) => void } } }) => void;
         onIceCandidate: { subscribe: (fn: (c: unknown) => void) => void };
         connectionStateChange: { subscribe: (fn: (st: string) => void) => void };
       };
@@ -383,10 +383,18 @@ test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and s
 
   let hostPeer: InstanceType<typeof UltronWebRtcHostPeer> | null = null;
   try {
-    let receivedRtpFromHost = 0;
-    clientPc.ontrack = (evt: { track: { onReceiveRtp: { subscribe: (fn: () => void) => void } } }) => {
-      evt.track.onReceiveRtp.subscribe(() => {
-        receivedRtpFromHost += 1;
+    const receivedRtpPayloads: Buffer[] = [];
+    clientPc.ontrack = (evt: {
+      track: {
+        onReceiveRtp: {
+          subscribe: (fn: (pkt: { payload: Buffer }) => void) => void;
+        };
+      };
+    }) => {
+      evt.track.onReceiveRtp.subscribe((pkt) => {
+        if (pkt?.payload) {
+          receivedRtpPayloads.push(Buffer.from(pkt.payload));
+        }
       });
     };
 
@@ -423,13 +431,13 @@ test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and s
       });
     });
 
-    // Stream a short 100ms WAV from Linux host peer as RTP packets
-    const pcm = new Int16Array(800);
+    // Stream a 300ms 440Hz WAV from Linux host peer as RTP packets and verify receiving peer gets non-silent audio
+    const pcm = new Int16Array(2400);
     for (let i = 0; i < pcm.length; i++) {
-      pcm[i] = Math.round(5000 * Math.sin((2 * Math.PI * 440 * i) / 8000));
+      pcm[i] = Math.round(9000 * Math.sin((2 * Math.PI * 440 * i) / 8000));
     }
     await hostPeer.streamWavAsRtp(encodePcm16ToWav(pcm, 8000));
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 100));
 
     // Also verify sending an RTP packet from client track doesn't throw
     const pkt = new RtpPacket(
@@ -437,7 +445,20 @@ test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and s
       Buffer.alloc(160, 0xff)
     );
     clientTrack.writeRtp(pkt);
-    assert.ok(receivedRtpFromHost >= 0);
+
+    const { decodeMulawToPcm16, computeRmsPcm16 } = (await import(
+      nodePath.join(process.cwd(), "voip-server", "audio-codec.mjs")
+    )) as {
+      decodeMulawToPcm16: (b: Buffer) => Int16Array;
+      computeRmsPcm16: (p: Int16Array) => number;
+    };
+    assert.ok(
+      receivedRtpPayloads.length >= 10,
+      `Expected >=10 RTP packets, got ${receivedRtpPayloads.length}`
+    );
+    const decoded = decodeMulawToPcm16(Buffer.concat(receivedRtpPayloads));
+    const rms = computeRmsPcm16(decoded);
+    assert.ok(rms > 500, `Expected non-silent received RTP audio (RMS > 500), got ${rms}`);
   } finally {
     await hostPeer?.close();
     await clientPc.close();
@@ -815,4 +836,39 @@ test("VoIP /api/voip/turn dual-factor auth enforces host token, Core lock, sessi
       else (process.env as Record<string, string | undefined>)[k] = v;
     }
   }
+});
+
+test("Outgoing WAV codec rejects malformed/empty WAV and handles 24kHz TTS resampling", async () => {
+  const nodePath = await import("node:path");
+  const {
+    inspectWavAndEncode8kMulawFrames,
+    encodePcm16ToWav,
+  } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "audio-codec.mjs")
+  )) as {
+    inspectWavAndEncode8kMulawFrames: (wav: Buffer) => {
+      frames: Buffer[];
+      sampleRate: number;
+      channels: number;
+      durationSec: number;
+    };
+    encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer;
+  };
+
+  assert.throws(() => inspectWavAndEncode8kMulawFrames(Buffer.alloc(0)), /Invalid WAV/i);
+  assert.throws(
+    () => inspectWavAndEncode8kMulawFrames(Buffer.from("RIFF0000WAVEfmt ", "ascii")),
+    /Unsupported WAV|Invalid WAV|missing/i
+  );
+
+  // 24kHz Kokoro-style WAV
+  const pcm24 = new Int16Array(24000);
+  for (let i = 0; i < pcm24.length; i++) {
+    pcm24[i] = Math.round(7000 * Math.sin((2 * Math.PI * 350 * i) / 24000));
+  }
+  const res = inspectWavAndEncode8kMulawFrames(encodePcm16ToWav(pcm24, 24000));
+  assert.equal(res.sampleRate, 24000);
+  assert.equal(res.channels, 1);
+  assert.equal(res.durationSec, 1);
+  assert.equal(res.frames.length, 50); // 1.0s at 20ms/frame
 });

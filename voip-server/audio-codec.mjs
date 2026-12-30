@@ -78,15 +78,22 @@ export function encodePcm16ToWav(pcm16, sampleRate = 8000) {
   return buf;
 }
 
-export function parseWavTo8kMulawFrames(wavBuf) {
+export function inspectWavAndEncode8kMulawFrames(wavBuf) {
   if (!wavBuf || wavBuf.length < 44 || wavBuf.toString("ascii", 0, 4) !== "RIFF") {
     throw new Error("Invalid WAV buffer.");
   }
+  const audioFormat = wavBuf.readUInt16LE(20);
   const channels = wavBuf.readUInt16LE(22);
   const sampleRate = wavBuf.readUInt32LE(24);
   const bitsPerSample = wavBuf.readUInt16LE(34);
-  if (bitsPerSample !== 16) {
-    throw new Error(`Unsupported WAV bit depth: ${bitsPerSample}`);
+  if (
+    channels < 1 ||
+    sampleRate < 8000 ||
+    !((audioFormat === 1 && bitsPerSample === 16) || (audioFormat === 3 && bitsPerSample === 32))
+  ) {
+    throw new Error(
+      `Unsupported WAV format (format=${audioFormat}, bits=${bitsPerSample}, ch=${channels}, sr=${sampleRate}).`
+    );
   }
 
   let offset = 12;
@@ -100,18 +107,29 @@ export function parseWavTo8kMulawFrames(wavBuf) {
       dataSize = Math.min(sz, wavBuf.length - dataStart);
       break;
     }
-    offset += 8 + sz;
+    offset += 8 + sz + (sz & 1);
   }
   if (dataStart < 0 || dataSize <= 0) {
-    throw new Error("WAV data chunk missing.");
+    throw new Error("WAV data chunk missing or empty.");
   }
 
-  const totalSamples = Math.floor(dataSize / (2 * channels));
+  const bytesPerSample = bitsPerSample / 8;
+  const totalSamples = Math.floor(dataSize / (bytesPerSample * channels));
+  if (totalSamples <= 0) {
+    throw new Error("WAV contains zero audio samples.");
+  }
+
   const mono = new Int16Array(totalSamples);
   for (let i = 0; i < totalSamples; i++) {
     let acc = 0;
     for (let c = 0; c < channels; c++) {
-      acc += wavBuf.readInt16LE(dataStart + (i * channels + c) * 2);
+      const byteOff = dataStart + (i * channels + c) * bytesPerSample;
+      if (audioFormat === 3) {
+        const f = wavBuf.readFloatLE(byteOff);
+        acc += Math.max(-32768, Math.min(32767, Math.round(f * 32767)));
+      } else {
+        acc += wavBuf.readInt16LE(byteOff);
+      }
     }
     mono[i] = Math.round(acc / channels);
   }
@@ -140,7 +158,19 @@ export function parseWavTo8kMulawFrames(wavBuf) {
       frames.push(padded);
     }
   }
-  return frames;
+  return {
+    frames,
+    sampleRate,
+    channels,
+    bitsPerSample,
+    audioFormat,
+    durationSec: Number((totalSamples / sampleRate).toFixed(2)),
+    resampledSamples: targetLen,
+  };
+}
+
+export function parseWavTo8kMulawFrames(wavBuf) {
+  return inspectWavAndEncode8kMulawFrames(wavBuf).frames;
 }
 
 export class SpeechUtteranceBuffer {
