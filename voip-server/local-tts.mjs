@@ -22,9 +22,52 @@ const DEFAULT_PIPER_TIMEOUT_MS = 20_000;
 const KOKORO_COOLDOWN_MS = 5 * 60_000;
 const WORKER_IDLE_MS = 5 * 60_000;
 
+const PIPER_CANDIDATE_SPECS = {
+  northern_english_male: {
+    id: "northern_english_male",
+    modelFile: "en_GB-northern_english_male-medium.onnx",
+    speakerId: null,
+    lengthScale: 0.96,
+    noiseScale: 0.5,
+    noiseW: 0.65,
+  },
+  aru_05: {
+    id: "aru_05",
+    modelFile: "en_GB-aru-medium.onnx",
+    speakerId: 7,
+    lengthScale: 0.96,
+    noiseScale: 0.45,
+    noiseW: 0.35,
+  },
+  aru_01: {
+    id: "aru_01",
+    modelFile: "en_GB-aru-medium.onnx",
+    speakerId: 3,
+    lengthScale: 0.96,
+    noiseScale: 0.45,
+    noiseW: 0.35,
+  },
+  vctk_p226: {
+    id: "vctk_p226",
+    modelFile: "en_GB-vctk-medium.onnx",
+    speakerId: 95,
+    lengthScale: 0.96,
+    noiseScale: 0.333,
+    noiseW: 0.5,
+  },
+  vctk_p243: {
+    id: "vctk_p243",
+    modelFile: "en_GB-vctk-medium.onnx",
+    speakerId: 81,
+    lengthScale: 0.96,
+    noiseScale: 0.333,
+    noiseW: 0.5,
+  },
+};
+
 const PIPER_WORKER_PY = [
   "import json, sys, wave",
-  "from piper import PiperVoice",
+  "from piper import PiperVoice, SynthesisConfig",
   "voices = {}",
   "for line in sys.stdin:",
   "    line = line.strip()",
@@ -39,8 +82,15 @@ const PIPER_WORKER_PY = [
   "        text = req.get('text', '')",
   "        out = req.get('out', '')",
   "        if text and out:",
+  "            syn = SynthesisConfig(",
+  "                speaker_id=req.get('speakerId'),",
+  "                length_scale=req.get('lengthScale', 0.96),",
+  "                noise_scale=req.get('noiseScale', 0.5),",
+  "                noise_w_scale=req.get('noiseW', 0.65),",
+  "                sentence_silence=0.12,",
+  "            )",
   "            with wave.open(out, 'wb') as w:",
-  "                voices[model].synthesize_wav(text, w)",
+  "                voices[model].synthesize_wav(text, w, syn_config=syn)",
   "        sys.stdout.write(json.dumps({'id': rid, 'ok': True}) + '\\n')",
   "        sys.stdout.flush()",
   "    except Exception as e:",
@@ -86,22 +136,60 @@ function classifyExecFailure(err, timeoutMs) {
   return { reason, code, signal, killed, timedOut, stderr, stdout };
 }
 
+export function resolvePiperVoiceSpec(candidateId) {
+  const key = String(candidateId || "northern_english_male").trim();
+  const spec = PIPER_CANDIDATE_SPECS[key] || PIPER_CANDIDATE_SPECS.northern_english_male;
+  if (fs.existsSync(PIPER_DIR)) {
+    const specPath = path.join(PIPER_DIR, spec.modelFile);
+    if (fs.existsSync(specPath)) {
+      return { ...spec, modelPath: specPath };
+    }
+    if (candidateId) {
+      const exact = path.join(PIPER_DIR, `${candidateId}.onnx`);
+      if (fs.existsSync(exact)) {
+        return {
+          id: key,
+          modelFile: `${candidateId}.onnx`,
+          modelPath: exact,
+          speakerId: null,
+          lengthScale: 0.96,
+          noiseScale: 0.5,
+          noiseW: 0.65,
+        };
+      }
+    }
+    for (const fallbackSpec of [
+      PIPER_CANDIDATE_SPECS.northern_english_male,
+      PIPER_CANDIDATE_SPECS.aru_05,
+      PIPER_CANDIDATE_SPECS.vctk_p226,
+    ]) {
+      const p = path.join(PIPER_DIR, fallbackSpec.modelFile);
+      if (fs.existsSync(p)) {
+        return { ...fallbackSpec, modelPath: p };
+      }
+    }
+    const southern = path.join(
+      PIPER_DIR,
+      "southern-english-male",
+      "en_GB-southern_english_male-medium.onnx"
+    );
+    if (fs.existsSync(southern)) {
+      return {
+        id: "southern_english_male",
+        modelFile: "en_GB-southern_english_male-medium.onnx",
+        modelPath: southern,
+        speakerId: null,
+        lengthScale: 0.96,
+        noiseScale: 0.5,
+        noiseW: 0.65,
+      };
+    }
+  }
+  return null;
+}
+
 export function findPiperModel(candidateId) {
-  if (!fs.existsSync(PIPER_DIR)) return null;
-  if (candidateId) {
-    const exact = path.join(PIPER_DIR, `${candidateId}.onnx`);
-    if (fs.existsSync(exact)) return exact;
-  }
-  for (const preferred of [
-    "en_GB-aru-medium.onnx",
-    "en_GB-cori-medium.onnx",
-    "en_GB-northern_english_male-medium.onnx",
-  ]) {
-    const p = path.join(PIPER_DIR, preferred);
-    if (fs.existsSync(p)) return p;
-  }
-  const files = fs.readdirSync(PIPER_DIR).filter((f) => f.endsWith(".onnx"));
-  return files.length > 0 ? path.join(PIPER_DIR, files[0]) : null;
+  return resolvePiperVoiceSpec(candidateId)?.modelPath || null;
 }
 
 export function normalizeHostTtsPreference(rawPref) {
@@ -184,7 +272,7 @@ function ensurePiperWorker() {
   return piperWorker;
 }
 
-async function runPersistentPiper({ cleanText, piperModel, timeoutMs, signal }) {
+async function runPersistentPiper({ cleanText, piperSpec, timeoutMs, signal }) {
   const worker = ensurePiperWorker();
   const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const tmpWav = cleanText
@@ -241,7 +329,16 @@ async function runPersistentPiper({ cleanText, piperModel, timeoutMs, signal }) 
       });
 
       worker.proc.stdin.write(
-        JSON.stringify({ id: reqId, model: piperModel, text: cleanText, out: tmpWav }) + "\n"
+        JSON.stringify({
+          id: reqId,
+          model: piperSpec.modelPath,
+          speakerId: piperSpec.speakerId ?? null,
+          lengthScale: piperSpec.lengthScale ?? 0.96,
+          noiseScale: piperSpec.noiseScale ?? 0.5,
+          noiseW: piperSpec.noiseW ?? 0.65,
+          text: cleanText,
+          out: tmpWav,
+        }) + "\n"
       );
     });
 
@@ -267,17 +364,20 @@ export function warmupLocalTts(options = {}) {
   const pref = normalizeHostTtsPreference(options.ttsProviderPreference);
   if (pref === "kokoro") return;
   if (!fs.existsSync(PIPER_PY)) return;
-  const piperModel = findPiperModel(options.piperCandidateId);
-  if (!piperModel) return;
+  const piperSpec = resolvePiperVoiceSpec(options.piperCandidateId);
+  if (!piperSpec) return;
   void enqueueSerializedTts(async () => {
     try {
       await runPersistentPiper({
         cleanText: "",
-        piperModel,
+        piperSpec,
         timeoutMs: DEFAULT_PIPER_TIMEOUT_MS,
         signal: null,
       });
-      options.log?.("tts.piper_warmed", { callId: options.callId || null });
+      options.log?.("tts.piper_warmed", {
+        callId: options.callId || null,
+        voiceId: piperSpec.id,
+      });
     } catch {
       // ignore warmup errors; synthesis path will log if real failure occurs
     }
@@ -330,14 +430,14 @@ async function runDefaultKokoro({ cleanText, kokoroVoiceId, timeoutMs, signal })
 }
 
 async function runDefaultPiper({ cleanText, piperCandidateId, timeoutMs, signal }) {
-  const piperModel = findPiperModel(piperCandidateId);
-  if (!piperModel) {
+  const piperSpec = resolvePiperVoiceSpec(piperCandidateId);
+  if (!piperSpec) {
     const err = new Error("Piper voice model missing");
     err.code = "MODEL_MISSING";
     throw err;
   }
   if (fs.existsSync(PIPER_PY)) {
-    return runPersistentPiper({ cleanText, piperModel, timeoutMs, signal });
+    return runPersistentPiper({ cleanText, piperSpec, timeoutMs, signal });
   }
   if (!fs.existsSync(PIPER_BIN)) {
     const err = new Error("Piper binary missing");
@@ -351,7 +451,15 @@ async function runDefaultPiper({ cleanText, piperCandidateId, timeoutMs, signal 
   try {
     await execFileAsync(
       "bash",
-      ["-lc", `printf '%s' "$1" | "$2" --model "$3" --output_file "$4"`, "_", cleanText, PIPER_BIN, piperModel, tmpWav],
+      [
+        "-lc",
+        `printf '%s' "$1" | "$2" --model "$3" --output_file "$4"`,
+        "_",
+        cleanText,
+        PIPER_BIN,
+        piperSpec.modelPath,
+        tmpWav,
+      ],
       { timeout: timeoutMs, maxBuffer: 1024 * 1024, signal }
     );
     return fs.readFileSync(tmpWav);

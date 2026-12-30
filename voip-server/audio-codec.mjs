@@ -176,7 +176,7 @@ export function parseWavTo8kMulawFrames(wavBuf) {
 export class SpeechUtteranceBuffer {
   constructor(options = {}) {
     this.rmsThreshold = options.rmsThreshold ?? 420;
-    this.hangoverFrames = options.hangoverFrames ?? 42; // ~840ms at 20ms/frame
+    this.hangoverFrames = options.hangoverFrames ?? 24; // ~480ms at 20ms/frame
     this.minSpeechFrames = options.minSpeechFrames ?? 12; // ~240ms minimum speech
     this.maxSpeechFrames = options.maxSpeechFrames ?? 600; // ~12s cap
     this.speaking = false;

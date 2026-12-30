@@ -61,13 +61,14 @@ export async function POST(request: Request) {
       message: transcript,
       history,
       memories,
+      voiceCallMode: true,
     });
 
     const spokenText = (chatResult.spokenReply || chatResult.reply || "").trim();
     let wavBase64: string | null = null;
     let ttsProviderUsed: string | null = null;
 
-    if (spokenText) {
+    if (spokenText && process.env.VERCEL !== "1") {
       const pref = body.ttsProviderPreference || "auto";
       if (pref === "auto" || pref === "kokoro_local") {
         try {

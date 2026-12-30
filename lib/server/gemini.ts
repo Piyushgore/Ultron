@@ -141,6 +141,7 @@ export async function generateUltronChatReply(params: {
   };
   webContext?: CloudWebContext | null;
   capabilities?: UltronCapabilitySnapshot;
+  voiceCallMode?: boolean;
   taskRunner?: typeof routeStructuredTask;
 }): Promise<{
   reply: string;
@@ -246,9 +247,13 @@ ${computerTaskInstruction}`;
     : "";
 
   const useFastModel =
-    !params.documentContext &&
-    !params.webContext &&
-    !isComplexPrompt(params.message);
+    Boolean(params.voiceCallMode) ||
+    (!params.documentContext &&
+      !params.webContext &&
+      !isComplexPrompt(params.message));
+  const voiceCallInstruction = params.voiceCallMode
+    ? "\n\nLIVE VOICE CALL MODE: Keep spokenReply concise, natural, and crisp (1-2 sentences, under 30 words) so real-time voice synthesis responds quickly."
+    : "";
   const runner = params.taskRunner || routeStructuredTask;
 
   const result = await runner({
@@ -260,7 +265,7 @@ ${computerTaskInstruction}`;
       studioSection +
       documentSection +
       webSection,
-    systemInstruction,
+    systemInstruction: systemInstruction + voiceCallInstruction,
     history: params.history,
     groqSchema: GROQ_CHAT_SCHEMA,
     geminiSchema: GEMINI_CHAT_SCHEMA,
