@@ -33,6 +33,7 @@ export function VoipCallPanel() {
     activeCall: null,
     micMuted: false,
     speakerEnabled: true,
+    audioPlaybackBlocked: false,
     lastError: null,
     reconnectAttempts: 0,
     lastTranscript: null,
@@ -209,6 +210,21 @@ export function VoipCallPanel() {
             </p>
           </div>
         </div>
+
+        {snap.audioPlaybackBlocked && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-mono text-amber-100">
+            <span>
+              Browser blocked autoplay audio. Tap Enable Audio to hear ULTRON.
+            </span>
+            <button
+              type="button"
+              onClick={() => void clientRef.current?.retryAudioPlayback()}
+              className="rounded-lg bg-amber-400 px-3 py-1 text-xs font-bold text-black hover:bg-amber-300 cursor-pointer"
+            >
+              Enable Audio
+            </button>
+          </div>
+        )}
 
         {actionError && (
           <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-mono text-rose-200">

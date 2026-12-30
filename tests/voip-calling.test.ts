@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import net from "node:net";
 import test from "node:test";
+import { resolveRemoteAudioStream } from "../lib/client/voip/call-client";
 import {
   getVoipConfig,
   issueVoipCallToken,
@@ -242,8 +243,8 @@ test("VoIP server enforces admin auth, rejects invalid WS tokens, and handles ca
           send({ type: "call.answer", callId: capturedCallId });
         } else if (msg.type === "call.state") {
           const call = msg.call as { state: string };
-          if (call.state === "connected") {
-            // Simulate temporary disconnect
+          if (call.state === "connecting") {
+            // Simulate temporary disconnect while connecting
             close();
           }
         }
@@ -543,5 +544,148 @@ test("VoIP config readiness flags & routes work in Tailnet-only mode without ULT
       if (v === undefined) delete process.env[k];
       else (process.env as Record<string, string | undefined>)[k] = v;
     }
+  }
+});
+
+test("Regression: ICE candidate normalization, pre-offer buffering, connecting state, and remote MediaStream fallback", async () => {
+  const nodePath = await import("node:path");
+  const {
+    normalizeIceCandidateString,
+    UltronWebRtcHostPeer,
+  } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "webrtc-host.mjs")
+  )) as {
+    normalizeIceCandidateString: (raw: string) => string;
+    UltronWebRtcHostPeer: new (params: {
+      callId: string;
+      onIceCandidate?: (c: { candidate: string }) => void;
+    }) => {
+      handleOffer: (sdp: unknown) => Promise<{ type: string; sdp: string }>;
+      addIceCandidate: (c: unknown) => Promise<void>;
+      close: () => Promise<void>;
+    };
+  };
+
+  // 1. ICE normalization never emits candidate:candidate:
+  assert.equal(
+    normalizeIceCandidateString("candidate:candidate:123 1 udp 100 100.98.1.2 5000 typ host"),
+    "candidate:123 1 udp 100 100.98.1.2 5000 typ host"
+  );
+  assert.equal(
+    normalizeIceCandidateString("123 1 udp 100 100.98.1.2 5000 typ host"),
+    "candidate:123 1 udp 100 100.98.1.2 5000 typ host"
+  );
+
+  // 2. Host peer emits single candidate: prefix and buffers pre-offer ICE candidates safely
+  const { createRequire } = await import("node:module");
+  const req = createRequire(nodePath.join(process.cwd(), "package.json"));
+  const { RTCPeerConnection, MediaStreamTrack, usePCMU } = req(
+    "./voip-server/node_modules/werift"
+  ) as {
+    RTCPeerConnection: new (opts: unknown) => {
+      addTrack: (t: unknown) => void;
+      createOffer: () => Promise<{ type: string; sdp: string }>;
+      setLocalDescription: (d: unknown) => Promise<void>;
+      close: () => Promise<void>;
+    };
+    MediaStreamTrack: new (opts: { kind: string }) => unknown;
+    usePCMU: () => unknown;
+  };
+
+  const emittedCandidates: string[] = [];
+  const hostPeer = new UltronWebRtcHostPeer({
+    callId: "call-reg-1",
+    onIceCandidate: (c) => emittedCandidates.push(c.candidate),
+  });
+  const clientPc = new RTCPeerConnection({ codecs: { audio: [usePCMU()] } });
+  clientPc.addTrack(new MediaStreamTrack({ kind: "audio" }));
+
+  try {
+    // Buffer ICE candidate BEFORE handleOffer is called
+    await hostPeer.addIceCandidate({
+      candidate: "candidate:123 1 udp 2122317823 100.98.223.105 60000 typ host",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    });
+    const offer = await clientPc.createOffer();
+    await clientPc.setLocalDescription(offer);
+    const answer = await hostPeer.handleOffer(offer);
+    assert.equal(answer.type, "answer");
+    await new Promise((r) => setTimeout(r, 250));
+    for (const cand of emittedCandidates) {
+      assert.ok(cand.startsWith("candidate:"));
+      assert.ok(!cand.startsWith("candidate:candidate:"));
+    }
+  } finally {
+    await hostPeer.close();
+    await clientPc.close();
+  }
+
+  // 3. call.initiate stays in 'connecting' (does NOT prematurely mark 'connected')
+  const { createVoipServer } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "server.mjs")
+  )) as unknown as {
+    createVoipServer: (cfg: {
+      port: number;
+      host: string;
+      voipSecret: string;
+      adminToken: string;
+    }) => {
+      server: import("node:http").Server;
+      callManager: { activeCall: { state: string } | null };
+    };
+  };
+
+  const secret = "reg-voip-secret-at-least-32-chars!!";
+  const { server, callManager } = createVoipServer({
+    port: 0,
+    host: "127.0.0.1",
+    voipSecret: secret,
+    adminToken: "reg-admin-token-32-chars-minimum!!",
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    const { token } = issueVoipCallToken({
+      secret,
+      subject: "boss",
+      role: "android_client",
+    });
+    await wsHandshakeAndSend({
+      port,
+      token,
+      onMessage: (msg, send, close) => {
+        if (msg.type === "session.ready") {
+          send({ type: "call.initiate" });
+        } else if (msg.type === "call.state") {
+          const call = msg.call as { state: string };
+          assert.equal(call.state, "connecting");
+          close();
+        }
+      },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(callManager.activeCall?.state, "reconnecting");
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+
+  // 4. resolveRemoteAudioStream falls back to new MediaStream([track]) when e.streams is empty
+  const origMediaStream = (globalThis as Record<string, unknown>).MediaStream;
+  try {
+    (globalThis as Record<string, unknown>).MediaStream = class MockMediaStream {
+      tracks: unknown[];
+      constructor(tracks: unknown[]) {
+        this.tracks = tracks;
+      }
+    };
+    const fakeTrack = { kind: "audio" } as unknown as MediaStreamTrack;
+    const s1 = resolveRemoteAudioStream([], fakeTrack) as unknown as { tracks: unknown[] };
+    assert.equal(s1.tracks[0], fakeTrack);
+    const existing = { id: "s0" } as unknown as MediaStream;
+    assert.equal(resolveRemoteAudioStream([existing], fakeTrack), existing);
+  } finally {
+    (globalThis as Record<string, unknown>).MediaStream = origMediaStream;
   }
 });

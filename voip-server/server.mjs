@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { VoipCallManager, verifyBearerAdminToken, verifyVoipToken } from "./auth.mjs";
 import { synthesizeAssistantSpeechLocalWav } from "./local-tts.mjs";
-import { UltronWebRtcHostPeer } from "./webrtc-host.mjs";
+import { UltronWebRtcHostPeer, logVoip } from "./webrtc-host.mjs";
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".ultron-voip", "config.json");
 
@@ -168,6 +168,8 @@ export function createVoipServer(configOverride = null) {
   const peers = new Map(); // clientId -> { socket, role, sub }
   let reconnectGraceTimer = null;
   let activeHostPeer = null;
+  let activeHostOfferSeq = 0;
+  let pendingIceQueue = [];
   let callHistory = [];
   let assistantVoicePrefs = {
     ttsProviderPreference: "auto",
@@ -176,6 +178,8 @@ export function createVoipServer(configOverride = null) {
   };
 
   async function closeHostPeer() {
+    activeHostOfferSeq += 1;
+    pendingIceQueue = [];
     if (activeHostPeer) {
       const p = activeHostPeer;
       activeHostPeer = null;
@@ -184,8 +188,12 @@ export function createVoipServer(configOverride = null) {
   }
 
   async function handleIncomingUtterance(wavBuf, callId) {
-    if (!cfg.appUrl) return;
+    if (!cfg.appUrl) {
+      logVoip("turn.skipped_no_app_url", { callId, wavBytes: wavBuf.length });
+      return;
+    }
     try {
+      logVoip("turn.request_start", { callId, wavBytes: wavBuf.length });
       const resp = await fetch(`${cfg.appUrl}/api/voip/turn`, {
         method: "POST",
         headers: {
@@ -199,9 +207,27 @@ export function createVoipServer(configOverride = null) {
           ...assistantVoicePrefs,
         }),
       });
-      if (!resp.ok) return;
+      logVoip("turn.response", { callId, status: resp.status });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        logVoip("turn.http_error", {
+          callId,
+          status: resp.status,
+          detail: errText.slice(0, 200),
+        });
+        return;
+      }
       const data = await resp.json();
-      if (!data.transcript) return;
+      if (!data.transcript) {
+        logVoip("turn.empty_transcript", { callId });
+        return;
+      }
+
+      logVoip("turn.transcript_ready", {
+        callId,
+        transcriptLen: data.transcript.length,
+        replyLen: data.reply ? data.reply.length : 0,
+      });
 
       callHistory.push({ role: "user", content: data.transcript });
       if (data.reply) {
@@ -215,6 +241,7 @@ export function createVoipServer(configOverride = null) {
       });
 
       let wavOut = null;
+      let ttsProvider = data.ttsProviderUsed || null;
       if (data.audioBase64) {
         wavOut = Buffer.from(data.audioBase64, "base64");
       } else if (data.spokenReply) {
@@ -223,13 +250,23 @@ export function createVoipServer(configOverride = null) {
           assistantVoicePrefs
         );
         wavOut = localTts?.wav || null;
+        ttsProvider = localTts?.provider || null;
       }
+
+      logVoip("turn.tts_result", {
+        callId,
+        ttsProvider,
+        wavOutBytes: wavOut ? wavOut.length : 0,
+      });
 
       if (wavOut && activeHostPeer && !activeHostPeer.closed) {
         await activeHostPeer.streamWavAsRtp(wavOut);
       }
-    } catch {
-      // keep call alive on transient AI/TTS error
+    } catch (err) {
+      logVoip("turn.exception", {
+        callId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -364,6 +401,7 @@ export function createVoipServer(configOverride = null) {
       role: auth.payload.role,
       sub: auth.payload.sub,
     });
+    logVoip("ws.connected", { clientId, role: auth.payload.role, peerCount: peers.size });
 
     if (reconnectGraceTimer) {
       clearTimeout(reconnectGraceTimer);
@@ -412,21 +450,19 @@ export function createVoipServer(configOverride = null) {
           if (!started.ok) {
             sendToPeer(socket, { type: "call.error", error: started.reason, call: started.call });
           } else {
-            // Audio-only call immediately moves to connecting -> connected for AI voice bridge
+            // Stay in 'connecting' until actual WebRTC ICE/DTLS connectivity is established
+            logVoip("call.initiate", { callId: started.call.callId, state: started.call.state });
             broadcast({ type: "call.state", call: started.call });
-            const connected = callManager.transition(started.call.callId, "connected");
-            if (connected.ok) {
-              broadcast({ type: "call.state", call: connected.call });
-            }
           }
           continue;
         }
 
         if (msg.type === "call.answer" && msg.callId) {
-          callManager.transition(msg.callId, "connecting");
-          broadcast({ type: "call.state", call: callManager.activeCall });
-          const res = callManager.transition(msg.callId, "connected");
-          if (res.ok) broadcast({ type: "call.state", call: res.call });
+          const res = callManager.transition(msg.callId, "connecting");
+          if (res.ok) {
+            logVoip("call.answer", { callId: msg.callId, state: res.call.state });
+            broadcast({ type: "call.state", call: res.call });
+          }
           continue;
         }
 
@@ -468,20 +504,41 @@ export function createVoipServer(configOverride = null) {
 
         if (msg.type === "webrtc.offer" && msg.sdp && !hasExternalHost) {
           const callId = callManager.activeCall?.callId || "call-direct";
+          logVoip("webrtc.offer_received", { callId });
           void (async () => {
             await closeHostPeer();
+            const offerSeq = activeHostOfferSeq;
             const hostPeer = new UltronWebRtcHostPeer({
               callId,
               onIceCandidate: (candidate) => {
                 sendToPeer(socket, { type: "webrtc.ice", candidate });
               },
               onConnectionState: (state) => {
-                if (state === "failed" && callManager.activeCall?.callId === callId) {
+                const cur = callManager.activeCall;
+                if (!cur || cur.callId !== callId) return;
+                if (state === "connected" && cur.state !== "connected") {
+                  const res = callManager.transition(callId, "connected");
+                  if (res.ok) broadcast({ type: "call.state", call: res.call });
+                } else if (state === "disconnected" && cur.state === "connected") {
+                  const res = callManager.transition(
+                    callId,
+                    "reconnecting",
+                    "WebRTC media temporarily disconnected"
+                  );
+                  if (res.ok) broadcast({ type: "call.state", call: res.call });
+                } else if (state === "failed" && cur.state !== "failed") {
                   const res = callManager.transition(
                     callId,
                     "failed",
                     "WebRTC ICE/DTLS media connection failed (UDP may be blocked)"
                   );
+                  if (res.ok) broadcast({ type: "call.state", call: res.call });
+                } else if (
+                  state === "closed" &&
+                  cur.state !== "ended" &&
+                  cur.state !== "failed"
+                ) {
+                  const res = callManager.transition(callId, "ended", "WebRTC peer closed");
                   if (res.ok) broadcast({ type: "call.state", call: res.call });
                 }
               },
@@ -489,8 +546,29 @@ export function createVoipServer(configOverride = null) {
             });
             activeHostPeer = hostPeer;
             const answer = await hostPeer.handleOffer(msg.sdp);
+            if (offerSeq !== activeHostOfferSeq || hostPeer.closed) {
+              return;
+            }
             sendToPeer(socket, { type: "webrtc.answer", sdp: answer });
+            logVoip("webrtc.answer_sent", { callId });
+
+            // Apply any ICE candidates buffered while closeHostPeer/handleOffer ran
+            const buffered = pendingIceQueue.splice(0);
+            for (const item of buffered) {
+              if (item.offerSeq === offerSeq) {
+                await hostPeer.addIceCandidate(item.candidate).catch((err) => {
+                  logVoip("webrtc.ice_apply_error", {
+                    callId,
+                    error: err instanceof Error ? err.message : String(err),
+                  });
+                });
+              }
+            }
           })().catch((err) => {
+            logVoip("webrtc.offer_error", {
+              callId,
+              error: err instanceof Error ? err.message : String(err),
+            });
             sendToPeer(socket, {
               type: "call.error",
               error: err instanceof Error ? err.message : "WebRTC host offer failed",
@@ -499,8 +577,23 @@ export function createVoipServer(configOverride = null) {
           continue;
         }
 
-        if (msg.type === "webrtc.ice" && msg.candidate && activeHostPeer && !hasExternalHost) {
-          void activeHostPeer.addIceCandidate(msg.candidate).catch(() => undefined);
+        if (msg.type === "webrtc.ice" && msg.candidate && !hasExternalHost) {
+          if (activeHostPeer && !activeHostPeer.closed) {
+            void activeHostPeer.addIceCandidate(msg.candidate).catch((err) => {
+              logVoip("webrtc.ice_apply_error", {
+                callId: activeHostPeer?.callId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          } else {
+            pendingIceQueue.push({
+              offerSeq: activeHostOfferSeq,
+              candidate: msg.candidate,
+            });
+            logVoip("webrtc.ice_queued_pre_peer", {
+              queuedCount: pendingIceQueue.length,
+            });
+          }
           continue;
         }
 
@@ -522,6 +615,7 @@ export function createVoipServer(configOverride = null) {
 
     socket.on("close", () => {
       peers.delete(clientId);
+      logVoip("ws.disconnected", { clientId, peerCount: peers.size });
       if (
         callManager.activeCall &&
         ["connecting", "connected"].includes(callManager.activeCall.state) &&

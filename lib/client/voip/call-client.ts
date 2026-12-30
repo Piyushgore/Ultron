@@ -8,9 +8,20 @@ export interface VoipClientSnapshot {
   activeCall: VoipCallSession | null;
   micMuted: boolean;
   speakerEnabled: boolean;
+  audioPlaybackBlocked: boolean;
   lastError: string | null;
   reconnectAttempts: number;
   lastTranscript: { callId: string; transcript: string; reply: string } | null;
+}
+
+export function resolveRemoteAudioStream(
+  streams: readonly MediaStream[] | undefined,
+  track: MediaStreamTrack
+): MediaStream {
+  if (streams && streams.length > 0 && streams[0]) {
+    return streams[0];
+  }
+  return new MediaStream([track]);
 }
 
 export class UltronVoipClient {
@@ -28,6 +39,7 @@ export class UltronVoipClient {
     activeCall: null,
     micMuted: false,
     speakerEnabled: true,
+    audioPlaybackBlocked: false,
     lastError: null,
     reconnectAttempts: 0,
     lastTranscript: null,
@@ -199,29 +211,59 @@ export class UltronVoipClient {
         this.remoteAudio = new Audio();
         this.remoteAudio.autoplay = true;
       }
-      if (this.remoteAudio && e.streams[0]) {
-        this.remoteAudio.srcObject = e.streams[0];
+      if (this.remoteAudio && e.track) {
+        const stream = resolveRemoteAudioStream(e.streams, e.track);
+        this.remoteAudio.srcObject = stream;
         this.remoteAudio.muted = !this.snapshot.speakerEnabled;
-        void this.remoteAudio.play().catch(() => undefined);
+        void this.remoteAudio
+          .play()
+          .then(() => {
+            if (this.snapshot.audioPlaybackBlocked) {
+              this.emit({ audioPlaybackBlocked: false, lastError: null });
+            }
+          })
+          .catch(() => {
+            this.emit({
+              audioPlaybackBlocked: true,
+              lastError:
+                "Audio playback was blocked by browser autoplay policy. Tap 'Enable Audio' to hear ULTRON.",
+            });
+          });
       }
     };
 
-    pc.oniceconnectionstatechange = () => {
-      if (
-        pc.iceConnectionState === "disconnected" &&
-        this.snapshot.callState === "connected"
-      ) {
-        this.emit({ callState: "reconnecting" });
-        if (typeof pc.restartIce === "function") {
-          pc.restartIce();
+    const syncWebRtcState = (rawState: string) => {
+      if (this.disposed) return;
+      if (rawState === "connected" || rawState === "completed") {
+        if (this.snapshot.callState !== "connected") {
+          this.emit({ callState: "connected", lastError: null });
         }
-      } else if (pc.iceConnectionState === "failed") {
-        this.emit({
-          callState: "failed",
-          lastError: "WebRTC audio connection failed.",
-        });
+      } else if (rawState === "disconnected") {
+        if (this.snapshot.callState === "connected") {
+          this.emit({ callState: "reconnecting" });
+          if (typeof pc.restartIce === "function") {
+            pc.restartIce();
+          }
+        }
+      } else if (rawState === "failed") {
+        if (this.snapshot.callState !== "failed") {
+          this.emit({
+            callState: "failed",
+            lastError: "WebRTC audio connection failed.",
+          });
+        }
+      } else if (rawState === "closed") {
+        if (
+          this.snapshot.callState !== "ended" &&
+          this.snapshot.callState !== "failed"
+        ) {
+          this.emit({ callState: "ended" });
+        }
       }
     };
+
+    pc.onconnectionstatechange = () => syncWebRtcState(pc.connectionState);
+    pc.oniceconnectionstatechange = () => syncWebRtcState(pc.iceConnectionState);
 
     return pc;
   }
@@ -252,7 +294,20 @@ export class UltronVoipClient {
 
     if (msg.type === "call.state" && msg.call) {
       const call = msg.call as VoipCallSession;
-      this.emit({ activeCall: call, callState: call.state });
+      const pcConnected =
+        this.pc?.connectionState === "connected" ||
+        this.pc?.iceConnectionState === "connected" ||
+        this.pc?.iceConnectionState === "completed";
+      const nextUiState: VoipCallState =
+        call.state === "connected" && this.pc && !pcConnected
+          ? "connecting"
+          : call.state;
+      if (
+        this.snapshot.callState !== nextUiState ||
+        this.snapshot.activeCall?.callId !== call.callId
+      ) {
+        this.emit({ activeCall: call, callState: nextUiState });
+      }
       if (call.state === "ended" || call.state === "failed") {
         this.cleanupMedia();
       }
@@ -395,6 +450,23 @@ export class UltronVoipClient {
     this.emit({ speakerEnabled: enabled });
     if (this.remoteAudio) {
       this.remoteAudio.muted = !enabled;
+    }
+  }
+
+  async retryAudioPlayback(): Promise<boolean> {
+    if (!this.remoteAudio) return false;
+    try {
+      this.remoteAudio.muted = !this.snapshot.speakerEnabled;
+      await this.remoteAudio.play();
+      this.emit({ audioPlaybackBlocked: false, lastError: null });
+      return true;
+    } catch {
+      this.emit({
+        audioPlaybackBlocked: true,
+        lastError:
+          "Audio playback still blocked. Tap 'Enable Audio' again to allow sound.",
+      });
+      return false;
     }
   }
 
