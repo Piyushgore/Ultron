@@ -872,3 +872,360 @@ test("Outgoing WAV codec rejects malformed/empty WAV and handles 24kHz TTS resam
   assert.equal(res.durationSec, 1);
   assert.equal(res.frames.length, 50); // 1.0s at 20ms/frame
 });
+
+test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failure, serialization, and cancellation", async () => {
+  const nodePath = await import("node:path");
+  const { encodePcm16ToWav } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "audio-codec.mjs")
+  )) as { encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer };
+  const { synthesizeAssistantSpeechLocalWav, resetLocalTtsStateForTests } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "local-tts.mjs")
+  )) as {
+    synthesizeAssistantSpeechLocalWav: (
+      text: string,
+      opts?: Record<string, unknown>
+    ) => Promise<{
+      ok: boolean;
+      cancelled?: boolean;
+      wav?: Buffer;
+      provider?: string;
+      reason?: string;
+      metadata?: { sampleRate: number; pcmuFrames: number; pcmuBytes: number };
+      errors: Array<{
+        provider: string;
+        reason: string;
+        signal: string | null;
+        code: string | number | null;
+        timedOut: boolean;
+        stderr: string;
+      }>;
+    }>;
+    resetLocalTtsStateForTests: () => void;
+  };
+
+  const validWav = encodePcm16ToWav(new Int16Array(4800), 24000);
+  resetLocalTtsStateForTests();
+
+  // 1. Kokoro SIGKILL -> Piper fallback + cooldown skips Kokoro on next turn
+  let kokoroCalls = 0;
+  let piperCalls = 0;
+  const fallbackRes = await synthesizeAssistantSpeechLocalWav("Hello Sir.", {
+    callId: "call-1",
+    cooldownMs: 60_000,
+    executors: {
+      kokoro: async () => {
+        kokoroCalls += 1;
+        const err = new Error("Killed") as Error & { signal?: string; killed?: boolean; stderr?: string };
+        err.signal = "SIGKILL";
+        err.killed = true;
+        err.stderr = "Out of memory in cgroup";
+        throw err;
+      },
+      piper: async () => {
+        piperCalls += 1;
+        return validWav;
+      },
+    },
+  });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.provider, "piper_local");
+  assert.equal(fallbackRes.metadata?.sampleRate, 24000);
+  assert.equal(fallbackRes.metadata?.pcmuFrames, 10);
+  assert.equal(fallbackRes.errors[0]?.signal, "SIGKILL");
+  assert.equal(kokoroCalls, 1);
+  assert.equal(piperCalls, 1);
+
+  const secondRes = await synthesizeAssistantSpeechLocalWav("Second turn.", {
+    callId: "call-1",
+    cooldownMs: 60_000,
+    executors: {
+      kokoro: async () => {
+        kokoroCalls += 1;
+        return validWav;
+      },
+      piper: async () => {
+        piperCalls += 1;
+        return validWav;
+      },
+    },
+  });
+  assert.equal(secondRes.ok, true);
+  assert.equal(kokoroCalls, 1); // Skipped due to cooldown
+  assert.equal(secondRes.errors[0]?.reason, "KOKORO_COOLDOWN_ACTIVE");
+
+  // 2. Both fail -> structured error with bounded stderr & no text leak
+  resetLocalTtsStateForTests();
+  const bothFail = await synthesizeAssistantSpeechLocalWav("Secret spoken phrase", {
+    callId: "call-2",
+    executors: {
+      kokoro: async () => {
+        const err = new Error("timeout") as Error & { code?: string; killed?: boolean; signal?: string };
+        err.killed = true;
+        err.signal = "SIGTERM";
+        throw err;
+      },
+      piper: async () => {
+        const err = new Error("piper exit") as Error & { code?: number; stderr?: string };
+        err.code = 1;
+        err.stderr = "Model load failed";
+        throw err;
+      },
+    },
+  });
+  assert.equal(bothFail.ok, false);
+  assert.equal(bothFail.reason, "ALL_LOCAL_TTS_FAILED");
+  assert.equal(bothFail.errors.length, 2);
+  assert.equal(bothFail.errors[0]?.timedOut, true);
+  assert.equal(bothFail.errors[1]?.code, 1);
+  assert.equal(JSON.stringify(bothFail).includes("Secret spoken phrase"), false);
+
+  // 3. Serialization: overlapping calls never run concurrently (maxConcurrent === 1)
+  resetLocalTtsStateForTests();
+  let active = 0;
+  let maxConcurrent = 0;
+  const slowKokoro = async () => {
+    active += 1;
+    maxConcurrent = Math.max(maxConcurrent, active);
+    await new Promise((r) => setTimeout(r, 35));
+    active -= 1;
+    return validWav;
+  };
+  const [r1, r2] = await Promise.all([
+    synthesizeAssistantSpeechLocalWav("Turn A", { executors: { kokoro: slowKokoro } }),
+    synthesizeAssistantSpeechLocalWav("Turn B", { executors: { kokoro: slowKokoro } }),
+  ]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(maxConcurrent, 1);
+
+  // 4. Cancellation mid-synthesis discards output cleanly
+  resetLocalTtsStateForTests();
+  const ac = new AbortController();
+  const cancelPromise = synthesizeAssistantSpeechLocalWav("Cancel me", {
+    signal: ac.signal,
+    executors: {
+      kokoro: ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        }),
+    },
+  });
+  setTimeout(() => ac.abort("call_ended"), 15);
+  const cancelRes = await cancelPromise;
+  assert.equal(cancelRes.ok, false);
+  assert.equal(cancelRes.cancelled, true);
+  assert.equal(cancelRes.reason, "TTS_CANCELLED");
+});
+
+test("VoIP server serializes rapid VAD turns, keeps call active during TTS, streams RTP, and discards stale audio on hangup", async () => {
+  const http = await import("node:http");
+  const nodePath = await import("node:path");
+  const { createVoipServer } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "server.mjs")
+  )) as {
+    createVoipServer: (cfg: Record<string, unknown>) => {
+      server: import("node:http").Server;
+      callManager: { activeCall: { callId: string; state: string } | null };
+    };
+  };
+  const { encodePcm16ToWav } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "audio-codec.mjs")
+  )) as { encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer };
+
+  const validWav = encodePcm16ToWav(new Int16Array(4800), 24000);
+  let turnApiCalls = 0;
+  const turnServer = http.createServer((req, res) => {
+    if (req.url === "/api/voip/turn" && req.method === "POST") {
+      turnApiCalls += 1;
+      const n = turnApiCalls;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          transcript: `User utterance ${n}`,
+          reply: `Reply ${n}`,
+          spokenReply: `Reply ${n}`,
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => turnServer.listen(0, "127.0.0.1", resolve));
+  const turnPort = (turnServer.address() as import("node:net").AddressInfo).port;
+
+  let activeSynth = 0;
+  let maxSynthConcurrent = 0;
+  let rtpStreamCount = 0;
+  let rtpFinishedBeforeHangup = false;
+  let failTtsOnPurpose = false;
+  const hooks: {
+    onUtterance: ((wav: Buffer) => Promise<void>) | null;
+    onConnState: ((s: string) => void) | null;
+  } = {
+    onUtterance: null,
+    onConnState: null,
+  };
+
+  const { server: voipServer, callManager } = createVoipServer({
+    host: "127.0.0.1",
+    port: 0,
+    voipSecret: "test-voip-secret-1234",
+    adminToken: "test-admin-token-1234",
+    appUrl: `http://127.0.0.1:${turnPort}`,
+    ttsExecutors: {
+      kokoro: async ({ signal }: { signal?: AbortSignal }) => {
+        if (failTtsOnPurpose) {
+          const err = new Error("kokoro failed") as Error & { code?: number };
+          err.code = 1;
+          throw err;
+        }
+        activeSynth += 1;
+        maxSynthConcurrent = Math.max(maxSynthConcurrent, activeSynth);
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, 40);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t);
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true }
+          );
+        });
+        activeSynth -= 1;
+        return validWav;
+      },
+      piper: async () => {
+        if (failTtsOnPurpose) {
+          const err = new Error("piper failed") as Error & { code?: number };
+          err.code = 1;
+          throw err;
+        }
+        return validWav;
+      },
+    },
+    createHostPeer: (opts: {
+      callId: string;
+      onConnectionState: (s: string) => void;
+      onUtterance: (wav: Buffer) => Promise<void>;
+    }) => {
+      hooks.onUtterance = opts.onUtterance;
+      hooks.onConnState = opts.onConnectionState;
+      return {
+        callId: opts.callId,
+        closed: false,
+        async handleOffer() {
+          return "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n";
+        },
+        async addIceCandidate() {},
+        async streamWavAsRtp() {
+          await new Promise((r) => setTimeout(r, 20));
+          rtpStreamCount += 1;
+          rtpFinishedBeforeHangup = true;
+        },
+        async close() {
+          this.closed = true;
+        },
+      };
+    },
+  });
+
+  let sock: import("node:net").Socket | null = null;
+  try {
+    await new Promise<void>((resolve) => voipServer.listen(0, "127.0.0.1", resolve));
+    const voipPort = (voipServer.address() as import("node:net").AddressInfo).port;
+    const { token } = issueVoipCallToken({
+      secret: "test-voip-secret-1234",
+      subject: "android-test",
+      role: "android_client",
+      ttlSeconds: 120,
+    });
+
+    const receivedChunks: Buffer[] = [];
+    sock = await new Promise<import("node:net").Socket>((resolve, reject) => {
+      const s = net.connect(voipPort, "127.0.0.1", () => {
+        const key = Buffer.from("0123456789abcdef").toString("base64");
+        s.write(
+          `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${voipPort}\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: ${key}\r\n` +
+            `Sec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      s.once("data", () => {
+        s.on("data", (d) => receivedChunks.push(d));
+        resolve(s);
+      });
+      s.once("error", reject);
+    });
+
+    const sendWsJson = (obj: Record<string, unknown>) => {
+      const payload = Buffer.from(JSON.stringify(obj), "utf8");
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const header = Buffer.alloc(payload.length < 126 ? 6 : 8);
+      header[0] = 0x81;
+      if (payload.length < 126) {
+        header[1] = 0x80 | payload.length;
+        mask.copy(header, 2);
+      } else {
+        header[1] = 0x80 | 126;
+        header.writeUInt16BE(payload.length, 2);
+        mask.copy(header, 4);
+      }
+      const masked = Buffer.alloc(payload.length);
+      for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+      sock!.write(Buffer.concat([header, masked]));
+    };
+
+    sendWsJson({ type: "call.initiate" });
+    await new Promise((r) => setTimeout(r, 30));
+    const callId = callManager.activeCall?.callId;
+    assert.ok(callId);
+
+    sendWsJson({ type: "webrtc.offer", sdp: "v=0\r\n" });
+    await new Promise((r) => setTimeout(r, 30));
+    hooks.onConnState?.("connected");
+    assert.equal(callManager.activeCall?.state, "connected");
+    assert.ok(hooks.onUtterance);
+
+    // Fire 2 rapid overlapping VAD turns
+    const t1 = hooks.onUtterance!(validWav);
+    const t2 = hooks.onUtterance!(validWav);
+    await Promise.all([t1, t2]);
+
+    assert.equal(maxSynthConcurrent, 1);
+    assert.equal(rtpStreamCount, 2);
+    assert.equal(rtpFinishedBeforeHangup, true);
+    assert.equal(callManager.activeCall?.state, "connected");
+
+    // Verify TTS failure emits call.error with TTS_FAILED while keeping call connected
+    failTtsOnPurpose = true;
+    await hooks.onUtterance!(validWav);
+    failTtsOnPurpose = false;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(callManager.activeCall?.state, "connected");
+    assert.equal(Buffer.concat(receivedChunks).toString("utf8").includes("TTS_FAILED"), true);
+
+    // Now start a 4th turn and hang up mid-synthesis -> stale audio must be discarded
+    const beforeHangupRtp = rtpStreamCount;
+    const t4 = hooks.onUtterance!(validWav);
+    await new Promise((r) => setTimeout(r, 15));
+    sendWsJson({ type: "call.hangup", callId });
+    await t4;
+    assert.equal(rtpStreamCount, beforeHangupRtp);
+  } finally {
+    sock?.destroy();
+    await new Promise<void>((resolve) => voipServer.close(() => resolve()));
+    await new Promise<void>((resolve) => turnServer.close(() => resolve()));
+  }
+});

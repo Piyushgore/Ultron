@@ -10,6 +10,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { VoipCallManager, verifyBearerAdminToken, verifyVoipToken } from "./auth.mjs";
+import { inspectWavAndEncode8kMulawFrames } from "./audio-codec.mjs";
 import { synthesizeAssistantSpeechLocalWav } from "./local-tts.mjs";
 import { UltronWebRtcHostPeer, logVoip } from "./webrtc-host.mjs";
 
@@ -167,10 +168,14 @@ export function createVoipServer(configOverride = null) {
   const consumedJtis = new Set();
   const peers = new Map(); // clientId -> { socket, role, sub }
   let reconnectGraceTimer = null;
+  let serverClosing = false;
   let activeHostPeer = null;
   let activeHostOfferSeq = 0;
   let pendingIceQueue = [];
   let activeTurnToken = "";
+  let turnQueueTail = Promise.resolve();
+  let activeTurnEpoch = 0;
+  let activeTurnAbortController = null;
   let callHistory = [];
   let assistantVoicePrefs = {
     ttsProviderPreference: "auto",
@@ -178,19 +183,68 @@ export function createVoipServer(configOverride = null) {
     piperCandidateId: null,
   };
 
-  async function closeHostPeer() {
+  function isTurnStale(callId, turnEpoch, signal) {
+    return (
+      Boolean(signal?.aborted) ||
+      turnEpoch !== activeTurnEpoch ||
+      !activeHostPeer ||
+      activeHostPeer.closed ||
+      activeHostPeer.callId !== callId ||
+      (callManager.activeCall && callManager.activeCall.callId !== callId)
+    );
+  }
+
+  async function closeHostPeer(reason = "unspecified") {
     activeHostOfferSeq += 1;
+    activeTurnEpoch += 1;
     pendingIceQueue = [];
+    if (activeTurnAbortController) {
+      activeTurnAbortController.abort(reason);
+      activeTurnAbortController = null;
+    }
     if (activeHostPeer) {
       const p = activeHostPeer;
       activeHostPeer = null;
+      logVoip("webrtc.host_closing", {
+        callId: p.callId,
+        reason,
+        alreadyClosed: p.closed,
+      });
       await p.close();
     }
   }
 
-  async function handleIncomingUtterance(wavBuf, callId) {
+  function enqueueTurnForCall(wavBuf, callId) {
+    const queuedEpoch = activeTurnEpoch;
+    const run = turnQueueTail.then(async () => {
+      if (isTurnStale(callId, queuedEpoch, null)) {
+        logVoip("turn.discarded_before_start", {
+          callId,
+          wavBytes: wavBuf.length,
+        });
+        return;
+      }
+      const turnAbort = new AbortController();
+      activeTurnAbortController = turnAbort;
+      try {
+        await handleIncomingUtterance(wavBuf, callId, queuedEpoch, turnAbort.signal);
+      } finally {
+        if (activeTurnAbortController === turnAbort) {
+          activeTurnAbortController = null;
+        }
+      }
+    });
+    turnQueueTail = run.catch(() => {});
+    return run;
+  }
+
+  async function handleIncomingUtterance(wavBuf, callId, turnEpoch = activeTurnEpoch, signal = null) {
     if (!cfg.appUrl) {
       logVoip("turn.skipped_no_app_url", { callId, wavBytes: wavBuf.length });
+      return;
+    }
+    if (isTurnStale(callId, turnEpoch, signal)) {
+      logVoip("turn.discarded_stale", { callId, stage: "pre_fetch" });
       return;
     }
     try {
@@ -210,6 +264,7 @@ export function createVoipServer(configOverride = null) {
           history: callHistory.slice(-10),
           ...assistantVoicePrefs,
         }),
+        ...(signal ? { signal } : {}),
       });
       logVoip("turn.response", { callId, status: resp.status });
       if (!resp.ok) {
@@ -243,11 +298,15 @@ export function createVoipServer(configOverride = null) {
             );
             if (failRes.ok) broadcast({ type: "call.state", call: failRes.call });
           }
-          void closeHostPeer();
+          void closeHostPeer("turn_auth_failed");
         }
         return;
       }
       const data = await resp.json();
+      if (isTurnStale(callId, turnEpoch, signal)) {
+        logVoip("turn.discarded_stale", { callId, stage: "post_fetch" });
+        return;
+      }
       if (!data.transcript) {
         logVoip("turn.empty_transcript", { callId });
         return;
@@ -272,27 +331,95 @@ export function createVoipServer(configOverride = null) {
 
       let wavOut = null;
       let ttsProvider = data.ttsProviderUsed || null;
+      let ttsDurationMs = 0;
+      let wavMetadata = null;
+
       if (data.audioBase64) {
-        wavOut = Buffer.from(data.audioBase64, "base64");
+        const candidateWav = Buffer.from(data.audioBase64, "base64");
+        try {
+          const inspected = inspectWavAndEncode8kMulawFrames(candidateWav);
+          if (!inspected?.frames?.length) {
+            throw new Error("EMPTY_PCMU_FRAMES");
+          }
+          wavOut = candidateWav;
+          wavMetadata = {
+            sampleRate: inspected.sampleRate,
+            channels: inspected.channels,
+            bitsPerSample: inspected.bitsPerSample,
+            audioDurationMs: Math.round((inspected.durationSec || 0) * 1000),
+            pcmuFrames: inspected.frames.length,
+            pcmuBytes: inspected.frames.length * 160,
+          };
+        } catch (wavErr) {
+          logVoip("turn.tts_failed", {
+            callId,
+            reason: wavErr instanceof Error ? wavErr.message : "INVALID_CLOUD_WAV",
+            ttsProvider,
+          });
+          broadcast({
+            type: "call.error",
+            callId,
+            code: "TTS_FAILED",
+            error: "ULTRON received invalid audio from the speech endpoint.",
+          });
+          return;
+        }
       } else if (data.spokenReply) {
-        const localTts = await synthesizeAssistantSpeechLocalWav(
-          data.spokenReply,
-          assistantVoicePrefs
-        );
-        wavOut = localTts?.wav || null;
-        ttsProvider = localTts?.provider || null;
+        const localTts = await synthesizeAssistantSpeechLocalWav(data.spokenReply, {
+          ...assistantVoicePrefs,
+          callId,
+          signal,
+          log: logVoip,
+          executors: cfg.ttsExecutors,
+          kokoroTimeoutMs: cfg.ttsKokoroTimeoutMs,
+          piperTimeoutMs: cfg.ttsPiperTimeoutMs,
+          cooldownMs: cfg.ttsCooldownMs,
+        });
+        if (localTts.cancelled || isTurnStale(callId, turnEpoch, signal)) {
+          logVoip("turn.discarded_stale", {
+            callId,
+            stage: "post_tts",
+            ttsProvider: localTts.provider || null,
+            reason: localTts.reason || "CALL_ENDED",
+          });
+          return;
+        }
+        if (!localTts.ok) {
+          logVoip("turn.tts_failed", {
+            callId,
+            reason: localTts.reason,
+            errors: localTts.errors,
+          });
+          broadcast({
+            type: "call.error",
+            callId,
+            code: "TTS_FAILED",
+            error: "ULTRON generated a reply, but local speech synthesis failed or timed out.",
+          });
+          return;
+        }
+        wavOut = localTts.wav;
+        ttsProvider = localTts.provider;
+        ttsDurationMs = localTts.durationMs;
+        wavMetadata = localTts.metadata;
       }
 
       logVoip("turn.tts_result", {
         callId,
         ttsProvider,
+        ttsDurationMs,
         wavOutBytes: wavOut ? wavOut.length : 0,
+        ...(wavMetadata || {}),
       });
 
-      if (wavOut && activeHostPeer && !activeHostPeer.closed) {
+      if (wavOut && !isTurnStale(callId, turnEpoch, signal)) {
         await activeHostPeer.streamWavAsRtp(wavOut);
       }
     } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") {
+        logVoip("turn.aborted", { callId, reason: String(signal?.reason || "aborted") });
+        return;
+      }
       logVoip("turn.exception", {
         callId,
         error: err instanceof Error ? err.message : String(err),
@@ -499,7 +626,7 @@ export function createVoipServer(configOverride = null) {
         if (msg.type === "call.reject" && msg.callId) {
           const res = callManager.transition(msg.callId, "ended", "Rejected by user");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
-          void closeHostPeer();
+          void closeHostPeer("call_rejected");
           callHistory = [];
           continue;
         }
@@ -507,7 +634,7 @@ export function createVoipServer(configOverride = null) {
         if (msg.type === "call.hangup" && msg.callId) {
           const res = callManager.transition(msg.callId, "ended", "Ended by participant");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
-          void closeHostPeer();
+          void closeHostPeer("call_hangup");
           callHistory = [];
           continue;
         }
@@ -542,14 +669,15 @@ export function createVoipServer(configOverride = null) {
           const callId = callManager.activeCall?.callId || "call-direct";
           logVoip("webrtc.offer_received", { callId });
           void (async () => {
-            await closeHostPeer();
+            await closeHostPeer("new_webrtc_offer");
             const offerSeq = activeHostOfferSeq;
-            const hostPeer = new UltronWebRtcHostPeer({
+            const hostPeerOpts = {
               callId,
               onIceCandidate: (candidate) => {
                 sendToPeer(socket, { type: "webrtc.ice", candidate });
               },
               onConnectionState: (state) => {
+                if (hostPeer !== activeHostPeer) return;
                 const cur = callManager.activeCall;
                 if (!cur || cur.callId !== callId) return;
                 if (state === "connected" && cur.state !== "connected") {
@@ -578,8 +706,11 @@ export function createVoipServer(configOverride = null) {
                   if (res.ok) broadcast({ type: "call.state", call: res.call });
                 }
               },
-              onUtterance: (wavBuf) => handleIncomingUtterance(wavBuf, callId),
-            });
+              onUtterance: (wavBuf) => enqueueTurnForCall(wavBuf, callId),
+            };
+            const hostPeer = cfg.createHostPeer
+              ? cfg.createHostPeer(hostPeerOpts)
+              : new UltronWebRtcHostPeer(hostPeerOpts);
             activeHostPeer = hostPeer;
             const answer = await hostPeer.handleOffer(msg.sdp);
             if (offerSeq !== activeHostOfferSeq || hostPeer.closed) {
@@ -653,6 +784,7 @@ export function createVoipServer(configOverride = null) {
       peers.delete(clientId);
       logVoip("ws.disconnected", { clientId, peerCount: peers.size });
       if (
+        !serverClosing &&
         callManager.activeCall &&
         ["connecting", "connected"].includes(callManager.activeCall.state) &&
         peers.size === 0
@@ -663,6 +795,7 @@ export function createVoipServer(configOverride = null) {
           "Temporary network drop; waiting up to 30s for reconnect"
         );
         const callId = callManager.activeCall.callId;
+        if (reconnectGraceTimer) clearTimeout(reconnectGraceTimer);
         reconnectGraceTimer = setTimeout(() => {
           if (
             peers.size === 0 &&
@@ -672,6 +805,7 @@ export function createVoipServer(configOverride = null) {
             callManager.transition(callId, "failed", "Reconnect grace period expired");
           }
         }, 30_000);
+        reconnectGraceTimer.unref?.();
       }
     });
 
@@ -681,11 +815,12 @@ export function createVoipServer(configOverride = null) {
   });
 
   server.on("close", () => {
+    serverClosing = true;
     if (reconnectGraceTimer) {
       clearTimeout(reconnectGraceTimer);
       reconnectGraceTimer = null;
     }
-    void closeHostPeer();
+    void closeHostPeer("server_shutdown");
     for (const peer of peers.values()) {
       if (!peer.socket.destroyed) {
         peer.socket.destroy();
