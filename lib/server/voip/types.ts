@@ -4,6 +4,8 @@ export type VoipCallState =
   | "connecting"
   | "connected"
   | "reconnecting"
+  | "missed"
+  | "rejected"
   | "ended"
   | "failed";
 

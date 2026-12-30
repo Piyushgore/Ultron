@@ -144,10 +144,10 @@ export function VoipCallPanel() {
             <PhoneCall className="h-5 w-5 text-[#00e5ff]" />
             <div>
               <h1 className="text-sm font-mono font-bold uppercase tracking-wider text-white">
-                ULTRON Linux VoIP Calling (Phase 1)
+                ULTRON Linux VoIP Calling (Phase 3)
               </h1>
               <p className="text-[11px] font-mono text-zinc-400">
-                Audio-only WebRTC over Tailscale • ₹0/month • Assistant Voice Isolated from YouTube Studio
+                Two-Way &amp; Outbound WebRTC over Tailscale • ₹0/month • ULTRON Speaks First on Outbound Answer
               </p>
             </div>
           </div>
@@ -267,6 +267,8 @@ export function VoipCallPanel() {
         <div className="mt-4 flex flex-wrap items-center gap-2.5">
           {(snap.callState === "idle" ||
             snap.callState === "ended" ||
+            snap.callState === "missed" ||
+            snap.callState === "rejected" ||
             snap.callState === "failed") && (
             <>
               <button

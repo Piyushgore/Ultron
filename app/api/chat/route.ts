@@ -29,6 +29,11 @@ import {
   mentionsYouTubeStudio,
 } from "@/lib/server/youtube-studio/chat-context";
 import {
+  enqueueOutboundCall,
+  getVoipHostHealth,
+  isSelfVoipCallRequest,
+} from "@/lib/server/voip/outbound-queue";
+import {
   browsePublicWebForChat,
   shouldUseCloudWebBrowser,
 } from "@/lib/server/web-browser";
@@ -267,6 +272,47 @@ export async function handleChatPost(
           commsAvailable: vaultComms.length > 0 || hasGmailAccess,
         },
       });
+
+    if (isSelfVoipCallRequest(message)) {
+      try {
+        const [health, enqueued] = await Promise.all([
+          getVoipHostHealth(),
+          enqueueOutboundCall({
+            reason: "ULTRON call requested in chat",
+            subject: "boss",
+          }),
+        ]);
+        const msgText = !enqueued.ok
+          ? `A VoIP call (${enqueued.existingCall.callId}) is already ${enqueued.existingCall.status}, Sir. Open the VoIP Call panel to answer or manage it.`
+          : health.online
+            ? `Initiating an outbound VoIP call (${enqueued.call.callId}) to your device now, Sir. Open the Call tab to answer.`
+            : `I have queued your outbound VoIP call (${enqueued.call.callId}, valid for 60 seconds), Sir, though your Linux VoIP host heartbeat appears offline right now.`;
+        return NextResponse.json({
+          reply: msgText,
+          spokenReply: msgText,
+          voipCall: enqueued.ok ? enqueued.call : enqueued.existingCall,
+          savedMemories: [],
+          calendarProposal: null,
+          commsProposal: null,
+          callProposal: null,
+          computerProposal: null,
+        });
+      } catch (voipErr) {
+        const errText =
+          voipErr instanceof Error
+            ? `I could not initiate the VoIP call, Sir: ${voipErr.message}`
+            : "I could not initiate the VoIP call right now, Sir.";
+        return NextResponse.json({
+          reply: errText,
+          spokenReply: errText,
+          savedMemories: [],
+          calendarProposal: null,
+          commsProposal: null,
+          callProposal: null,
+          computerProposal: null,
+        });
+      }
+    }
 
     const contextMs = Date.now() - startedAt;
     const aiStart = Date.now();

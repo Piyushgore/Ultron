@@ -164,6 +164,12 @@ export function createVoipServer(configOverride = null) {
     );
   }
 
+const DEFAULT_OUTBOUND_GREETING =
+  "Hello Sir. ULTRON here. Your call is connected. How may I assist you?";
+const ACTIVE_POLL_INTERVAL_MS = 5_000;
+const IDLE_POLL_INTERVAL_MS = 30_000;
+const OUTBOUND_RING_TIMEOUT_MS = 45_000;
+
   const callManager = new VoipCallManager();
   const consumedJtis = new Set();
   const peers = new Map(); // clientId -> { socket, role, sub }
@@ -177,6 +183,11 @@ export function createVoipServer(configOverride = null) {
   let activeTurnEpoch = 0;
   let activeTurnAbortController = null;
   let callHistory = [];
+  let pollTimer = null;
+  let pollInFlight = false;
+  const hostId = cfg.hostId || os.hostname() || "linux-voip-host";
+  const outboundCallMeta = new Map();
+  const greetingSpokenCallIds = new Set();
   let assistantVoicePrefs = {
     ttsProviderPreference: "auto",
     kokoroVoiceId: "am_michael",
@@ -215,6 +226,11 @@ export function createVoipServer(configOverride = null) {
   }
 
   function enqueueTurnForCall(wavBuf, callId) {
+    const outMeta = outboundCallMeta.get(callId);
+    if (outMeta && !outMeta.greetingTriggered && !greetingSpokenCallIds.has(callId)) {
+      logVoip("turn.ignored_pre_greeting", { callId, wavBytes: wavBuf.length });
+      return Promise.resolve();
+    }
     const queuedEpoch = activeTurnEpoch;
     const run = turnQueueTail.then(async () => {
       if (isTurnStale(callId, queuedEpoch, null)) {
@@ -236,6 +252,252 @@ export function createVoipServer(configOverride = null) {
     });
     turnQueueTail = run.catch(() => {});
     return run;
+  }
+
+  function clearOutboundRingTimer(callId) {
+    const meta = outboundCallMeta.get(callId);
+    if (meta?.ringTimer) {
+      clearTimeout(meta.ringTimer);
+      meta.ringTimer = null;
+    }
+  }
+
+  async function ackRemoteCallState(callId, status, reason = "", error = "") {
+    const meta = outboundCallMeta.get(callId);
+    if (!meta?.fromRedis || !cfg.appUrl || !cfg.adminToken) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      await fetch(`${cfg.appUrl}/api/voip/host/ack`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.adminToken}`,
+        },
+        body: JSON.stringify({ callId, hostId, status, reason, error }),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      logVoip("outbound.ack_error", {
+        callId,
+        status,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function enqueueGreetingForCall(callId, greetingText) {
+    const queuedEpoch = activeTurnEpoch;
+    const run = turnQueueTail.then(async () => {
+      if (isTurnStale(callId, queuedEpoch, null)) {
+        logVoip("call.greeting_discarded_stale", { callId, stage: "pre_synth" });
+        return;
+      }
+      const turnAbort = new AbortController();
+      activeTurnAbortController = turnAbort;
+      try {
+        logVoip("call.greeting_start", { callId });
+        const localTts = await synthesizeAssistantSpeechLocalWav(greetingText, {
+          ...assistantVoicePrefs,
+          callId,
+          signal: turnAbort.signal,
+          log: logVoip,
+          executors: cfg.ttsExecutors,
+          kokoroTimeoutMs: cfg.ttsKokoroTimeoutMs,
+          piperTimeoutMs: cfg.ttsPiperTimeoutMs,
+          cooldownMs: cfg.ttsCooldownMs,
+        });
+        if (localTts.cancelled || isTurnStale(callId, queuedEpoch, turnAbort.signal)) {
+          logVoip("call.greeting_discarded_stale", { callId, stage: "post_synth" });
+          return;
+        }
+        if (!localTts.ok) {
+          logVoip("call.greeting_failed", {
+            callId,
+            reason: localTts.reason,
+            errors: localTts.errors,
+          });
+          broadcast({
+            type: "call.error",
+            callId,
+            code: "TTS_FAILED",
+            error: "ULTRON failed to synthesize the opening greeting.",
+          });
+          return;
+        }
+
+        callHistory.push({ role: "assistant", content: greetingText });
+        broadcast({
+          type: "call.transcript",
+          callId,
+          transcript: "",
+          reply: greetingText,
+        });
+
+        await activeHostPeer.streamWavAsRtp(localTts.wav);
+        logVoip("call.greeting_done", {
+          callId,
+          ttsProvider: localTts.provider,
+          ttsDurationMs: localTts.durationMs,
+        });
+      } catch (err) {
+        if (!turnAbort.signal.aborted && err?.name !== "AbortError") {
+          logVoip("call.greeting_exception", {
+            callId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (activeTurnAbortController === turnAbort) {
+          activeTurnAbortController = null;
+        }
+      }
+    });
+    turnQueueTail = run.catch(() => {});
+    return run;
+  }
+
+  function maybeTriggerOutboundGreeting(callId) {
+    const meta = outboundCallMeta.get(callId);
+    if (!meta) return;
+    if (greetingSpokenCallIds.has(callId) || meta.greetingTriggered) return;
+    if (!meta.answered || !meta.audioReady) return;
+    if (!activeHostPeer || activeHostPeer.closed || activeHostPeer.callId !== callId) {
+      return;
+    }
+    if (
+      !callManager.activeCall ||
+      callManager.activeCall.callId !== callId ||
+      callManager.activeCall.state !== "connected"
+    ) {
+      return;
+    }
+    meta.greetingTriggered = true;
+    greetingSpokenCallIds.add(callId);
+    if (meta.audioFallbackTimer) {
+      clearTimeout(meta.audioFallbackTimer);
+      meta.audioFallbackTimer = null;
+    }
+    void enqueueGreetingForCall(callId, meta.greetingText || DEFAULT_OUTBOUND_GREETING);
+  }
+
+  async function pollOutboundCallsOnce() {
+    if (serverClosing || pollInFlight || !cfg.appUrl || !cfg.adminToken) {
+      return null;
+    }
+    pollInFlight = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const mem = process.memoryUsage();
+      const res = await fetch(`${cfg.appUrl}/api/voip/host/poll`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.adminToken}`,
+        },
+        body: JSON.stringify({
+          hostId,
+          activeCallId: callManager.activeCall?.callId || null,
+          connectedClients: peers.size,
+          memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+          uptimeSec: Math.round(process.uptime()),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => ({}));
+      const claimed = data?.call;
+      if (!claimed || !claimed.callId) return null;
+
+      const started = callManager.startOutboundToAndroid(
+        claimed.reason || "ULTRON incoming audio call",
+        claimed.callId,
+        claimed.greetingText || DEFAULT_OUTBOUND_GREETING
+      );
+      if (!started.ok) {
+        logVoip("outbound.claim_rejected_busy", {
+          callId: claimed.callId,
+          activeCallId: callManager.activeCall?.callId || null,
+        });
+        outboundCallMeta.set(claimed.callId, { fromRedis: true });
+        await ackRemoteCallState(claimed.callId, "failed", "CALL_ALREADY_ACTIVE");
+        return null;
+      }
+
+      const ringMs = Number(cfg.ringTimeoutMs || OUTBOUND_RING_TIMEOUT_MS);
+      const ringTimer = setTimeout(() => {
+        const cur = callManager.activeCall;
+        if (cur && cur.callId === claimed.callId && cur.state === "ringing") {
+          const missedRes = callManager.transition(
+            claimed.callId,
+            "missed",
+            "No answer before ring timeout"
+          );
+          if (missedRes.ok) {
+            broadcast({ type: "call.state", call: missedRes.call });
+          }
+          void ackRemoteCallState(
+            claimed.callId,
+            "missed",
+            "No answer before ring timeout"
+          );
+          void closeHostPeer("ring_timeout");
+        }
+      }, ringMs);
+      ringTimer.unref?.();
+
+      outboundCallMeta.set(claimed.callId, {
+        fromRedis: true,
+        greetingText: claimed.greetingText || DEFAULT_OUTBOUND_GREETING,
+        answered: false,
+        audioReady: false,
+        greetingTriggered: false,
+        ringTimer,
+        audioFallbackTimer: null,
+      });
+
+      logVoip("outbound.call_ringing", {
+        callId: claimed.callId,
+        connectedClients: peers.size,
+      });
+      broadcast({ type: "call.incoming", call: started.call });
+      return started.call;
+    } catch (err) {
+      logVoip("outbound.poll_error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    } finally {
+      clearTimeout(timer);
+      pollInFlight = false;
+    }
+  }
+
+  function scheduleNextPoll() {
+    if (serverClosing || !cfg.appUrl || !cfg.adminToken || cfg.enablePolling === false) {
+      return;
+    }
+    if (pollTimer) clearTimeout(pollTimer);
+    const isActive =
+      peers.size > 0 ||
+      Boolean(
+        callManager.activeCall &&
+          ["ringing", "connecting", "connected", "reconnecting"].includes(
+            callManager.activeCall.state
+          )
+      );
+    const delayMs = isActive
+      ? Number(cfg.pollIntervalActiveMs || ACTIVE_POLL_INTERVAL_MS)
+      : Number(cfg.pollIntervalIdleMs || IDLE_POLL_INTERVAL_MS);
+    pollTimer = setTimeout(() => {
+      void pollOutboundCallsOnce().finally(() => {
+        scheduleNextPoll();
+      });
+    }, delayMs);
+    pollTimer.unref?.();
   }
 
   async function handleIncomingUtterance(wavBuf, callId, turnEpoch = activeTurnEpoch, signal = null) {
@@ -571,6 +833,12 @@ export function createVoipServer(configOverride = null) {
       role: auth.payload.role,
       activeCall: callManager.activeCall,
     });
+    if (callManager.activeCall?.state === "ringing") {
+      sendToPeer(socket, {
+        type: "call.incoming",
+        call: callManager.activeCall,
+      });
+    }
 
     let rxBuf = Buffer.alloc(0);
     socket.on("data", (chunk) => {
@@ -615,25 +883,42 @@ export function createVoipServer(configOverride = null) {
         }
 
         if (msg.type === "call.answer" && msg.callId) {
+          clearOutboundRingTimer(msg.callId);
+          const meta = outboundCallMeta.get(msg.callId);
+          if (meta) meta.answered = true;
           const res = callManager.transition(msg.callId, "connecting");
           if (res.ok) {
             logVoip("call.answer", { callId: msg.callId, state: res.call.state });
             broadcast({ type: "call.state", call: res.call });
+            void ackRemoteCallState(msg.callId, "connecting");
+          }
+          continue;
+        }
+
+        if (msg.type === "call.audio_ready" && msg.callId) {
+          const meta = outboundCallMeta.get(msg.callId);
+          if (meta) {
+            meta.audioReady = true;
+            maybeTriggerOutboundGreeting(msg.callId);
           }
           continue;
         }
 
         if (msg.type === "call.reject" && msg.callId) {
-          const res = callManager.transition(msg.callId, "ended", "Rejected by user");
+          clearOutboundRingTimer(msg.callId);
+          const res = callManager.transition(msg.callId, "rejected", "Rejected by user");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
+          void ackRemoteCallState(msg.callId, "rejected", "Rejected by user");
           void closeHostPeer("call_rejected");
           callHistory = [];
           continue;
         }
 
         if (msg.type === "call.hangup" && msg.callId) {
+          clearOutboundRingTimer(msg.callId);
           const res = callManager.transition(msg.callId, "ended", "Ended by participant");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
+          void ackRemoteCallState(msg.callId, "ended", "Ended by participant");
           void closeHostPeer("call_hangup");
           callHistory = [];
           continue;
@@ -686,6 +971,18 @@ export function createVoipServer(configOverride = null) {
                 if (state === "connected" && cur.state !== "connected") {
                   const res = callManager.transition(callId, "connected");
                   if (res.ok) broadcast({ type: "call.state", call: res.call });
+                  void ackRemoteCallState(callId, "connected");
+                  const meta = outboundCallMeta.get(callId);
+                  if (meta && !meta.greetingTriggered) {
+                    maybeTriggerOutboundGreeting(callId);
+                    if (!meta.audioReady && !meta.audioFallbackTimer) {
+                      meta.audioFallbackTimer = setTimeout(() => {
+                        meta.audioReady = true;
+                        maybeTriggerOutboundGreeting(callId);
+                      }, 400);
+                      meta.audioFallbackTimer.unref?.();
+                    }
+                  }
                 } else if (state === "disconnected" && cur.state === "connected") {
                   const res = callManager.transition(
                     callId,
@@ -817,8 +1114,20 @@ export function createVoipServer(configOverride = null) {
     });
   });
 
+  if (cfg.appUrl && cfg.adminToken && cfg.enablePolling !== false) {
+    scheduleNextPoll();
+  }
+
   server.on("close", () => {
     serverClosing = true;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    for (const meta of outboundCallMeta.values()) {
+      if (meta.ringTimer) clearTimeout(meta.ringTimer);
+      if (meta.audioFallbackTimer) clearTimeout(meta.audioFallbackTimer);
+    }
     if (reconnectGraceTimer) {
       clearTimeout(reconnectGraceTimer);
       reconnectGraceTimer = null;
@@ -832,7 +1141,7 @@ export function createVoipServer(configOverride = null) {
     peers.clear();
   });
 
-  return { server, cfg, callManager };
+  return { server, cfg, callManager, pollOutboundCallsOnce };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

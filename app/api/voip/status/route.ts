@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isRequestAuthenticated } from "@/lib/server/auth";
+import { getVoipHostHealth } from "@/lib/server/voip/outbound-queue";
 import { getVoipConfig } from "@/lib/server/voip/tokens";
 import type { VoipServerStatus } from "@/lib/server/voip/types";
 
@@ -11,19 +12,58 @@ export async function GET() {
 
   const cfg = getVoipConfig();
   if (!cfg.httpAdminConfigured) {
-    const status: VoipServerStatus = {
-      online: false,
-      laptopReachable: false,
-      configured: cfg.wsConfigured,
-      ...(cfg.wsConfigured ? { wsUrl: cfg.wsUrl } : {}),
-      reason: cfg.wsConfigured
-        ? "Direct HTTP status check is unavailable in Tailnet-only mode (ULTRON_VOIP_HTTP_URL not set). Android-to-Linux WebRTC calling via WS_URL remains available."
-        : "VoIP WebSocket environment variables (ULTRON_VOIP_WS_URL and ULTRON_VOIP_SECRET) are not configured.",
-    };
-    return NextResponse.json(status, {
-      status: 200,
-      headers: { "Cache-Control": "no-store" },
-    });
+    try {
+      const health = await getVoipHostHealth();
+      const status: VoipServerStatus = {
+        online: health.online,
+        laptopReachable: health.online,
+        configured: cfg.wsConfigured,
+        ...(cfg.wsConfigured ? { wsUrl: cfg.wsUrl } : {}),
+        connectedClients: health.heartbeat?.connectedClients ?? 0,
+        memoryRssMb: health.heartbeat?.memoryRssMb ?? undefined,
+        uptimeSec: health.heartbeat?.uptimeSec ?? undefined,
+        activeCall: health.activeCall
+          ? {
+              callId: health.activeCall.callId,
+              direction: "outbound_to_android",
+              state:
+                health.activeCall.status === "queued" ||
+                health.activeCall.status === "expired"
+                  ? "idle"
+                  : health.activeCall.status,
+              reason: health.activeCall.reason,
+              startedAt: health.activeCall.createdAt,
+              updatedAt: health.activeCall.updatedAt,
+              ...(health.activeCall.endedAt
+                ? { endedAt: health.activeCall.endedAt }
+                : {}),
+            }
+          : null,
+        reason: health.online
+          ? "Linux VoIP host is online via Redis heartbeat (Tailnet-only mode)."
+          : cfg.wsConfigured
+            ? "Linux VoIP host heartbeat is currently offline (laptop off, sleeping, or polling not configured)."
+            : "VoIP WebSocket environment variables (ULTRON_VOIP_WS_URL and ULTRON_VOIP_SECRET) are not configured.",
+      };
+      return NextResponse.json(status, {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch {
+      const status: VoipServerStatus = {
+        online: false,
+        laptopReachable: false,
+        configured: cfg.wsConfigured,
+        ...(cfg.wsConfigured ? { wsUrl: cfg.wsUrl } : {}),
+        reason: cfg.wsConfigured
+          ? "Direct HTTP status check is unavailable in Tailnet-only mode and Redis heartbeat is unconfigured."
+          : "VoIP WebSocket environment variables (ULTRON_VOIP_WS_URL and ULTRON_VOIP_SECRET) are not configured.",
+      };
+      return NextResponse.json(status, {
+        status: 200,
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
   }
 
   const controller = new AbortController();

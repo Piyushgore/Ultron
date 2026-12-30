@@ -543,7 +543,7 @@ test("VoIP config readiness flags & routes work in Tailnet-only mode without ULT
     assert.equal(statusJson.online, false);
     assert.match(statusJson.reason, /Tailnet-only mode/i);
 
-    // Call route honestly reports HTTP incoming-call limitation
+    // Call route uses Redis outbound queue and reports COMPUTER_QUEUE_UNAVAILABLE when Redis is unconfigured
     const callRes = await callRoute.POST(
       new Request("http://localhost/api/voip/call", {
         method: "POST",
@@ -553,7 +553,7 @@ test("VoIP config readiness flags & routes work in Tailnet-only mode without ULT
     );
     assert.equal(callRes.status, 503);
     const callJson = (await callRes.json()) as { code?: string };
-    assert.equal(callJson.code, "VOIP_HTTP_UNAVAILABLE_TAILNET_ONLY");
+    assert.equal(callJson.code, "COMPUTER_QUEUE_UNAVAILABLE");
 
     // State 3: Full config with HTTP_URL
     process.env.ULTRON_VOIP_HTTP_URL = "https://mint-laptop.tail1234.ts.net";
@@ -1230,5 +1230,481 @@ test("VoIP server serializes rapid VAD turns, keeps call active during TTS, stre
     sock?.destroy();
     await new Promise<void>((resolve) => voipServer.close(() => resolve()));
     await new Promise<void>((resolve) => turnServer.close(() => resolve()));
+  }
+});
+
+test("Phase 3 outbound VoIP queue: atomic enqueue/claim, duplicate prevention, expiry, heartbeat offline, ownership & auth/Redis errors", async () => {
+  const {
+    enqueueOutboundCall,
+    recordHostHeartbeatAndClaim,
+    ackOutboundCallState,
+    getVoipHostHealth,
+    isSelfVoipCallRequest,
+    ENQUEUE_OUTBOUND_CALL_LUA,
+    CLAIM_OUTBOUND_CALL_LUA,
+    ACK_OUTBOUND_CALL_LUA,
+    VOIP_OUTBOUND_QUEUE_KEY,
+    VOIP_OUTBOUND_ACTIVE_KEY,
+    VOIP_HOST_HEARTBEAT_KEY,
+  } = await import("../lib/server/voip/outbound-queue");
+  const { verifyVoipHostAdminBearer } = await import("../lib/server/voip/tokens");
+  const { ComputerQueueUnavailableError } = await import("../lib/server/computer/redis");
+
+  assert.equal(isSelfVoipCallRequest("Please call me"), true);
+  assert.equal(isSelfVoipCallRequest("Ring my phone now"), true);
+  assert.equal(isSelfVoipCallRequest("Call Mom and say hi"), false);
+
+  // In-memory Redis simulator executing the same state rules as the Lua scripts
+  const kv = new Map<string, { val: string; expMs: number }>();
+  const lists = new Map<string, string[]>();
+  const getVal = (k: string, nowMs: number) => {
+    const entry = kv.get(k);
+    if (!entry) return null;
+    if (nowMs >= entry.expMs) {
+      kv.delete(k);
+      return null;
+    }
+    return entry.val;
+  };
+  let simNow = 1_750_000_000_000;
+  const mockRedis = {
+    async chargeAndAssertBudget() {
+      return {} as never;
+    },
+    async command<T>(args: Array<string | number>): Promise<T> {
+      if (args[0] === "GET") return getVal(String(args[1]), simNow) as T;
+      return null as T;
+    },
+    async pipeline<T>(cmds: Array<Array<string | number>>): Promise<T> {
+      return cmds.map((c) => (c[0] === "GET" ? getVal(String(c[1]), simNow) : null)) as T;
+    },
+    async evalScript<T>(script: string, keys: string[], args: Array<string | number>): Promise<T> {
+      if (script === ENQUEUE_OUTBOUND_CALL_LUA) {
+        const [queueKey, activeKey, idemKey] = keys;
+        const [prefix, callId, callJson, nowMsRaw, ttlSecRaw, idemTtlRaw] = args;
+        const nowMs = Number(nowMsRaw);
+        const existingId = getVal(idemKey, nowMs);
+        if (existingId) {
+          const existingRaw = getVal(`${prefix}${existingId}`, nowMs);
+          if (existingRaw) return JSON.stringify({ ok: true, deduplicated: true, callJson: existingRaw }) as T;
+        }
+        const activeId = getVal(activeKey, nowMs);
+        if (activeId) {
+          const activeRaw = getVal(`${prefix}${activeId}`, nowMs);
+          if (activeRaw) {
+            const obj = JSON.parse(activeRaw);
+            const terminal = ["missed", "rejected", "ended", "failed", "expired"].includes(obj.status);
+            if (!terminal && nowMs < obj.expiresAtMs) {
+              return JSON.stringify({ ok: false, code: "CALL_ALREADY_ACTIVE", existingJson: activeRaw }) as T;
+            }
+          }
+        }
+        kv.set(`${prefix}${callId}`, { val: String(callJson), expMs: nowMs + Number(ttlSecRaw) * 1000 });
+        kv.set(activeKey, { val: String(callId), expMs: nowMs + Number(ttlSecRaw) * 1000 });
+        lists.set(queueKey, [...(lists.get(queueKey) || []), String(callId)]);
+        kv.set(idemKey, { val: String(callId), expMs: nowMs + Number(idemTtlRaw) * 1000 });
+        return JSON.stringify({ ok: true, deduplicated: false, callJson: String(callJson) }) as T;
+      }
+
+      if (script === CLAIM_OUTBOUND_CALL_LUA) {
+        const [queueKey, activeKey, hbKey] = keys;
+        const [prefix, hostId, hbJson, hbTtlRaw, nowMsRaw, nowIso, claimedTtlRaw] = args;
+        const nowMs = Number(nowMsRaw);
+        kv.set(hbKey, { val: String(hbJson), expMs: nowMs + Number(hbTtlRaw) * 1000 });
+        const q = lists.get(queueKey) || [];
+        while (q.length > 0) {
+          const cid = q.shift()!;
+          const raw = getVal(`${prefix}${cid}`, nowMs);
+          if (!raw) continue;
+          const obj = JSON.parse(raw);
+          if (nowMs >= obj.expiresAtMs) {
+            obj.status = "expired";
+            obj.endedAt = nowIso;
+            kv.set(`${prefix}${cid}`, { val: JSON.stringify(obj), expMs: nowMs + 180_000 });
+            if (getVal(activeKey, nowMs) === cid) kv.delete(activeKey);
+            continue;
+          }
+          if (obj.status === "queued") {
+            obj.status = "ringing";
+            obj.claimedBy = hostId;
+            obj.claimedAt = nowIso;
+            const updated = JSON.stringify(obj);
+            kv.set(`${prefix}${cid}`, { val: updated, expMs: nowMs + Number(claimedTtlRaw) * 1000 });
+            kv.set(activeKey, { val: cid, expMs: nowMs + Number(claimedTtlRaw) * 1000 });
+            return JSON.stringify({ ok: true, callJson: updated }) as T;
+          }
+        }
+        return JSON.stringify({ ok: true, callJson: null }) as T;
+      }
+
+      if (script === ACK_OUTBOUND_CALL_LUA) {
+        const [callKey, activeKey] = keys;
+        const [callId, hostId, nextStatus, nowIso, reason, errMsg, activeTtl, termTtl] = args;
+        const raw = getVal(callKey, simNow);
+        if (!raw) return JSON.stringify({ ok: false, code: "CALL_NOT_FOUND" }) as T;
+        const obj = JSON.parse(raw);
+        if (obj.claimedBy && obj.claimedBy !== hostId) {
+          return JSON.stringify({ ok: false, code: "CALL_OWNERSHIP_MISMATCH" }) as T;
+        }
+        obj.status = nextStatus;
+        obj.updatedAt = nowIso;
+        if (reason) obj.reason = reason;
+        if (errMsg) obj.error = errMsg;
+        const terminal = ["missed", "rejected", "ended", "failed", "expired"].includes(String(nextStatus));
+        const ttl = (terminal ? Number(termTtl) : Number(activeTtl)) * 1000;
+        kv.set(callKey, { val: JSON.stringify(obj), expMs: simNow + ttl });
+        if (terminal && getVal(activeKey, simNow) === callId) kv.delete(activeKey);
+        return JSON.stringify({ ok: true, callJson: JSON.stringify(obj) }) as T;
+      }
+      throw new Error("Unexpected script");
+    },
+  };
+
+  // 1. Enqueue + idempotency + duplicate active call rejection
+  const enq1 = await enqueueOutboundCall({
+    reason: "Check-in call",
+    idempotencyKey: "req-1",
+    nowMs: simNow,
+    redis: mockRedis as never,
+  });
+  assert.equal(enq1.ok, true);
+  if (!enq1.ok) throw new Error("unreachable");
+  const enqDup = await enqueueOutboundCall({
+    reason: "Check-in call",
+    idempotencyKey: "req-1",
+    nowMs: simNow + 1000,
+    redis: mockRedis as never,
+  });
+  assert.equal(enqDup.ok, true);
+  if (enqDup.ok) {
+    assert.equal(enqDup.deduplicated, true);
+    assert.equal(enqDup.call.callId, enq1.call.callId);
+  }
+  const enqBusy = await enqueueOutboundCall({
+    reason: "Second concurrent call",
+    idempotencyKey: "req-2",
+    nowMs: simNow + 1000,
+    redis: mockRedis as never,
+  });
+  assert.equal(enqBusy.ok, false);
+
+  // 2. Atomic claim + duplicate claim prevention + heartbeat online/offline
+  const claim1 = await recordHostHeartbeatAndClaim({
+    hostId: "laptop-1",
+    nowMs: simNow + 2000,
+    redis: mockRedis as never,
+  });
+  assert.equal(claim1.call?.callId, enq1.call.callId);
+  assert.equal(claim1.call?.status, "ringing");
+
+  const claim2 = await recordHostHeartbeatAndClaim({
+    hostId: "laptop-2",
+    nowMs: simNow + 3000,
+    redis: mockRedis as never,
+  });
+  assert.equal(claim2.call, null);
+
+  const healthOnline = await getVoipHostHealth({ nowMs: simNow + 5000, redis: mockRedis as never });
+  assert.equal(healthOnline.online, true);
+  assert.equal(healthOnline.activeCall?.callId, enq1.call.callId);
+
+  // Wrong host cannot ack
+  const badAck = await ackOutboundCallState({
+    callId: enq1.call.callId,
+    hostId: "laptop-2",
+    status: "connected",
+    nowMs: simNow + 5000,
+    redis: mockRedis as never,
+  });
+  assert.equal(badAck.ok, false);
+  if (!badAck.ok) assert.equal(badAck.code, "CALL_OWNERSHIP_MISMATCH");
+
+  // Owner acks rejected -> clears active key
+  const rejAck = await ackOutboundCallState({
+    callId: enq1.call.callId,
+    hostId: "laptop-1",
+    status: "rejected",
+    nowMs: simNow + 6000,
+    redis: mockRedis as never,
+  });
+  assert.equal(rejAck.ok, true);
+  assert.equal(getVal(VOIP_OUTBOUND_ACTIVE_KEY, simNow + 6000), null);
+
+  // 3. Expired call is skipped and marked expired
+  simNow += 10_000;
+  const expCall = await enqueueOutboundCall({
+    reason: "Expires fast",
+    ttlSeconds: 20,
+    nowMs: simNow,
+    redis: mockRedis as never,
+  });
+  assert.equal(expCall.ok, true);
+  simNow += 25_000;
+  const claimExpired = await recordHostHeartbeatAndClaim({
+    hostId: "laptop-1",
+    nowMs: simNow,
+    redis: mockRedis as never,
+  });
+  assert.equal(claimExpired.call, null);
+  assert.equal((lists.get(VOIP_OUTBOUND_QUEUE_KEY) || []).length, 0);
+
+  // Heartbeat expires after 45s -> host offline
+  const healthOffline = await getVoipHostHealth({
+    nowMs: simNow + 50_000,
+    redis: mockRedis as never,
+  });
+  assert.equal(healthOffline.online, false);
+  assert.ok(VOIP_HOST_HEARTBEAT_KEY);
+
+  // 4. Host bearer auth & Redis failure handling
+  const prevAdmin = process.env.ULTRON_VOIP_ADMIN_TOKEN;
+  process.env.ULTRON_VOIP_ADMIN_TOKEN = "admin-secret-123456";
+  try {
+    const unauth = verifyVoipHostAdminBearer(
+      new Request("https://ultron.example.com/api/voip/host/poll", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong-token" },
+      })
+    );
+    assert.equal(unauth.ok, false);
+    assert.equal(unauth.status, 401);
+
+    const authed = verifyVoipHostAdminBearer(
+      new Request("https://ultron.example.com/api/voip/host/poll", {
+        method: "POST",
+        headers: { Authorization: "Bearer admin-secret-123456" },
+      })
+    );
+    assert.equal(authed.ok, true);
+  } finally {
+    if (prevAdmin === undefined) delete process.env.ULTRON_VOIP_ADMIN_TOKEN;
+    else process.env.ULTRON_VOIP_ADMIN_TOKEN = prevAdmin;
+  }
+
+  const failingRedis = {
+    async chargeAndAssertBudget() {
+      throw new ComputerQueueUnavailableError("Redis unavailable");
+    },
+  };
+  await assert.rejects(
+    () => enqueueOutboundCall({ redis: failingRedis as never }),
+    /Redis unavailable/
+  );
+});
+
+test("Phase 3 ULTRON speaks first: greeting triggered once after answer+connected+audio_ready, never before answer, never duplicated on reconnect, and serialized before user VAD", async () => {
+  const http = await import("node:http");
+  const nodePath = await import("node:path");
+  const { createVoipServer } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "server.mjs")
+  )) as {
+    createVoipServer: (cfg: Record<string, unknown>) => {
+      server: import("node:http").Server;
+      callManager: { activeCall: { callId: string; state: string } | null };
+      pollOutboundCallsOnce: () => Promise<{ callId: string; state: string } | null>;
+    };
+  };
+  const { encodePcm16ToWav } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "audio-codec.mjs")
+  )) as { encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer };
+
+  const validWav = encodePcm16ToWav(new Int16Array(4800), 24000);
+  const ackedStatuses: string[] = [];
+  let turnEndpointHits = 0;
+  let pendingClaimedCall: Record<string, unknown> | null = {
+    callId: "call-out-01",
+    reason: "Check-in",
+    greetingText: "Hello Sir. ULTRON here. Your call is connected. How may I assist you?",
+    status: "ringing",
+  };
+
+  const mockCloud = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      if (req.url === "/api/voip/host/poll") {
+        const call = pendingClaimedCall;
+        pendingClaimedCall = null;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, call }));
+        return;
+      }
+      if (req.url === "/api/voip/host/ack") {
+        const parsed = JSON.parse(body || "{}") as { status?: string };
+        if (parsed.status) ackedStatuses.push(parsed.status);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === "/api/voip/turn") {
+        turnEndpointHits += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            transcript: "Hi ULTRON",
+            reply: "I am listening, Sir.",
+            spokenReply: "I am listening, Sir.",
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => mockCloud.listen(0, "127.0.0.1", resolve));
+  const cloudPort = (mockCloud.address() as import("node:net").AddressInfo).port;
+
+  const rtpEvents: string[] = [];
+  const hooks: {
+    onConnState: ((s: string) => void) | null;
+    onUtterance: ((wav: Buffer) => Promise<void>) | null;
+  } = { onConnState: null, onUtterance: null };
+
+  const { server: voipServer, callManager, pollOutboundCallsOnce } = createVoipServer({
+    host: "127.0.0.1",
+    port: 0,
+    voipSecret: "test-voip-secret-1234",
+    adminToken: "test-admin-token-1234",
+    appUrl: `http://127.0.0.1:${cloudPort}`,
+    enablePolling: false,
+    ringTimeoutMs: 120,
+    ttsExecutors: {
+      piper: async ({ cleanText }: { cleanText: string }) => {
+        await new Promise((r) => setTimeout(r, 25));
+        rtpEvents.push(`tts:${cleanText.slice(0, 12)}`);
+        return validWav;
+      },
+    },
+    createHostPeer: (opts: {
+      callId: string;
+      onConnectionState: (s: string) => void;
+      onUtterance: (wav: Buffer) => Promise<void>;
+    }) => {
+      hooks.onConnState = opts.onConnectionState;
+      hooks.onUtterance = opts.onUtterance;
+      return {
+        callId: opts.callId,
+        closed: false,
+        async handleOffer() {
+          return "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n";
+        },
+        async addIceCandidate() {},
+        async streamWavAsRtp() {
+          rtpEvents.push("rtp_start");
+          await new Promise((r) => setTimeout(r, 30));
+          rtpEvents.push("rtp_done");
+        },
+        async close() {
+          this.closed = true;
+        },
+      };
+    },
+  });
+
+  let sock: import("node:net").Socket | null = null;
+  try {
+    await new Promise<void>((resolve) => voipServer.listen(0, "127.0.0.1", resolve));
+    const voipPort = (voipServer.address() as import("node:net").AddressInfo).port;
+    const { token } = issueVoipCallToken({
+      secret: "test-voip-secret-1234",
+      subject: "android-test",
+      role: "android_client",
+      ttlSeconds: 120,
+    });
+
+    sock = await new Promise<import("node:net").Socket>((resolve, reject) => {
+      const s = net.connect(voipPort, "127.0.0.1", () => {
+        const key = Buffer.from("0123456789abcdef").toString("base64");
+        s.write(
+          `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${voipPort}\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: ${key}\r\n` +
+            `Sec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      s.once("data", () => resolve(s));
+      s.once("error", reject);
+    });
+
+    const sendWsJson = (obj: Record<string, unknown>) => {
+      const payload = Buffer.from(JSON.stringify(obj), "utf8");
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const header = Buffer.alloc(payload.length < 126 ? 6 : 8);
+      header[0] = 0x81;
+      if (payload.length < 126) {
+        header[1] = 0x80 | payload.length;
+        mask.copy(header, 2);
+      } else {
+        header[1] = 0x80 | 126;
+        header.writeUInt16BE(payload.length, 2);
+        mask.copy(header, 4);
+      }
+      const masked = Buffer.alloc(payload.length);
+      for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i % 4];
+      sock!.write(Buffer.concat([header, masked]));
+    };
+
+    // 1. Poll claims outbound call -> ringing; greeting MUST NOT play before answer
+    const claimed = await pollOutboundCallsOnce();
+    assert.equal(claimed?.callId, "call-out-01");
+    assert.equal(callManager.activeCall?.state, "ringing");
+    assert.equal(rtpEvents.length, 0);
+
+    // 2. Answer + offer + WebRTC connected + Android audio_ready -> greeting plays once without /api/voip/turn
+    sendWsJson({ type: "call.answer", callId: "call-out-01" });
+    sendWsJson({ type: "webrtc.offer", sdp: "v=0\r\n" });
+    await new Promise((r) => setTimeout(r, 30));
+    hooks.onConnState?.("connected");
+    // Pre-greeting VAD before audio_ready/greeting must not jump ahead of greeting
+    await hooks.onUtterance!(validWav);
+    sendWsJson({ type: "call.audio_ready", callId: "call-out-01" });
+    await new Promise((r) => setTimeout(r, 20));
+    // Immediate user VAD after greeting starts should queue behind greeting rather than interrupting it
+    const userTurnPromise = hooks.onUtterance!(validWav);
+
+    await userTurnPromise;
+    assert.equal(turnEndpointHits, 1); // Only the user turn hit /api/voip/turn, NOT the greeting!
+    assert.deepEqual(rtpEvents, [
+      "tts:Hello Sir. U",
+      "rtp_start",
+      "rtp_done",
+      "tts:I am listeni",
+      "rtp_start",
+      "rtp_done",
+    ]);
+
+    // 3. Reconnect + duplicate audio_ready must NOT replay greeting
+    sendWsJson({ type: "call.reconnect", callId: "call-out-01" });
+    sendWsJson({ type: "call.audio_ready", callId: "call-out-01" });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(rtpEvents.filter((e) => e === "rtp_done").length, 2);
+
+    // 4. Hangup acks ended
+    sendWsJson({ type: "call.hangup", callId: "call-out-01" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ackedStatuses.includes("connecting"), true);
+    assert.equal(ackedStatuses.includes("connected"), true);
+    assert.equal(ackedStatuses.includes("ended"), true);
+
+    // 5. Missed call ring timeout test
+    pendingClaimedCall = {
+      callId: "call-out-missed",
+      reason: "Unanswered",
+      greetingText: "Hello Sir.",
+      status: "ringing",
+    };
+    await pollOutboundCallsOnce();
+    assert.equal(callManager.activeCall?.state, "ringing");
+    await new Promise((r) => setTimeout(r, 170));
+    assert.equal(callManager.activeCall?.state, "missed");
+    assert.equal(ackedStatuses.includes("missed"), true);
+  } finally {
+    sock?.destroy();
+    await new Promise<void>((resolve) => voipServer.close(() => resolve()));
+    await new Promise<void>((resolve) => mockCloud.close(() => resolve()));
   }
 });

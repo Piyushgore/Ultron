@@ -71,7 +71,11 @@ export class VoipCallManager {
     this.activeCall = null;
   }
 
-  startOutboundToAndroid(reason = "ULTRON incoming audio call") {
+  startOutboundToAndroid(
+    reason = "ULTRON incoming audio call",
+    callIdOverride = null,
+    greetingText = null
+  ) {
     if (
       this.activeCall &&
       ["ringing", "connecting", "connected", "reconnecting"].includes(
@@ -82,10 +86,11 @@ export class VoipCallManager {
     }
     const now = new Date().toISOString();
     this.activeCall = {
-      callId: `call-${crypto.randomUUID().slice(0, 8)}`,
+      callId: callIdOverride || `call-${crypto.randomUUID().slice(0, 8)}`,
       direction: "outbound_to_android",
       state: "ringing",
       reason,
+      ...(greetingText ? { greetingText } : {}),
       startedAt: now,
       updatedAt: now,
     };
@@ -117,12 +122,17 @@ export class VoipCallManager {
       return { ok: false, reason: "CALL_NOT_FOUND" };
     }
     const now = new Date().toISOString();
+    const isTerminal =
+      nextState === "ended" ||
+      nextState === "failed" ||
+      nextState === "missed" ||
+      nextState === "rejected";
     this.activeCall = {
       ...this.activeCall,
       state: nextState,
       ...(reason ? { reason } : {}),
       updatedAt: now,
-      ...(nextState === "ended" || nextState === "failed" ? { endedAt: now } : {}),
+      ...(isTerminal ? { endedAt: now } : {}),
     };
     return { ok: true, call: this.activeCall };
   }

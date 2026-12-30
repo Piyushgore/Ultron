@@ -238,6 +238,11 @@ export class UltronVoipClient {
               lastError:
                 "Audio playback was blocked by browser autoplay policy. Tap 'Enable Audio' to hear ULTRON.",
             });
+          } finally {
+            const callId = this.snapshot.activeCall?.callId;
+            if (callId && this.ws?.readyState === WebSocket.OPEN) {
+              this.ws.send(JSON.stringify({ type: "call.audio_ready", callId }));
+            }
           }
         })();
       }
@@ -299,6 +304,14 @@ export class UltronVoipClient {
 
     if (msg.type === "call.incoming" && msg.call) {
       const call = msg.call as VoipCallSession;
+      if (
+        this.snapshot.activeCall?.callId === call.callId &&
+        ["ringing", "connecting", "connected", "reconnecting"].includes(
+          this.snapshot.callState
+        )
+      ) {
+        return;
+      }
       this.emit({ activeCall: call, callState: "ringing", lastError: null });
       return;
     }
@@ -319,9 +332,19 @@ export class UltronVoipClient {
       ) {
         this.emit({ activeCall: call, callState: nextUiState });
       }
-      if (call.state === "ended" || call.state === "failed") {
+      if (
+        call.state === "ended" ||
+        call.state === "failed" ||
+        call.state === "missed" ||
+        call.state === "rejected"
+      ) {
         this.cleanupMedia();
       }
+      return;
+    }
+
+    if (msg.type === "call.error" && typeof msg.error === "string") {
+      this.emit({ lastError: msg.error });
       return;
     }
 
@@ -446,7 +469,7 @@ export class UltronVoipClient {
     if (callId && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "call.reject", callId }));
     }
-    this.emit({ callState: "ended" });
+    this.emit({ callState: "rejected" });
     this.cleanupMedia();
   }
 

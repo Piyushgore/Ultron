@@ -163,6 +163,47 @@ export function issueVoipTurnSessionToken(params: {
   };
 }
 
+export function verifyVoipHostAdminBearer(request: Request): {
+  ok: boolean;
+  status: number;
+  code: string;
+  error: string;
+} {
+  const cfg = getVoipConfig();
+  if (!cfg.turnConfigured || !cfg.adminToken) {
+    return {
+      ok: false,
+      status: 401,
+      code: "INVALID_VOIP_HOST_TOKEN",
+      error: "VoIP host authentication is not configured.",
+    };
+  }
+  const authHeader = request.headers.get("authorization") || "";
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return {
+      ok: false,
+      status: 401,
+      code: "INVALID_VOIP_HOST_TOKEN",
+      error: "Missing VoIP host bearer token.",
+    };
+  }
+  const incomingAdmin = Buffer.from(match[1].trim(), "utf8");
+  const expectedAdmin = Buffer.from(cfg.adminToken, "utf8");
+  if (
+    incomingAdmin.length !== expectedAdmin.length ||
+    !crypto.timingSafeEqual(incomingAdmin, expectedAdmin)
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      code: "INVALID_VOIP_HOST_TOKEN",
+      error: "Invalid VoIP host credentials.",
+    };
+  }
+  return { ok: true, status: 200, code: "OK", error: "" };
+}
+
 export function verifyVoipTurnAuthRequest(
   request: Request,
   deps?: {
