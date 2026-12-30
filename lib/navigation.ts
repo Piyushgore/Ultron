@@ -1,5 +1,5 @@
 export interface UltronNavItem {
-  href: "/" | "/comms" | "/memory" | "/hub" | "/studio";
+  href: "/" | "/call" | "/comms" | "/memory" | "/hub" | "/studio";
   label: string;
   shortLabel: string;
   description: string;
@@ -11,6 +11,12 @@ export const ULTRON_NAV_ITEMS: readonly UltronNavItem[] = [
     label: "Core",
     shortLabel: "Core",
     description: "Voice & AI Assistant",
+  },
+  {
+    href: "/call",
+    label: "VoIP Call",
+    shortLabel: "Call",
+    description: "Two-Way Audio Calling",
   },
   {
     href: "/comms",

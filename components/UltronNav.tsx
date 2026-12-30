@@ -11,6 +11,7 @@ import {
   Lock,
   Menu,
   MessageSquare,
+  PhoneCall,
   Volume2,
   VolumeX,
   X,
@@ -26,6 +27,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const NAV_ICONS: Record<string, typeof Cpu> = {
   "/": Cpu,
+  "/call": PhoneCall,
   "/comms": MessageSquare,
   "/memory": Brain,
   "/hub": Globe,

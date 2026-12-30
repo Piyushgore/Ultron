@@ -1,0 +1,19 @@
+[Unit]
+Description=ULTRON Lightweight Linux VoIP Signaling Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=__NODE_BIN__ __REPO_DIR__/voip-server/server.mjs
+WorkingDirectory=__REPO_DIR__
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=3
+MemoryMax=128M
+CPUQuota=35%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

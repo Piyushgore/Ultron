@@ -1,0 +1,401 @@
+"use client";
+
+import type { VoipCallSession, VoipCallState } from "@/lib/server/voip/types";
+
+export interface VoipClientSnapshot {
+  wsConnected: boolean;
+  callState: VoipCallState;
+  activeCall: VoipCallSession | null;
+  micMuted: boolean;
+  speakerEnabled: boolean;
+  lastError: string | null;
+  reconnectAttempts: number;
+}
+
+export class UltronVoipClient {
+  private ws: WebSocket | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private localStream: MediaStream | null = null;
+  private remoteAudio: HTMLAudioElement | null = null;
+  private listeners = new Set<(snap: VoipClientSnapshot) => void>();
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+
+  private snapshot: VoipClientSnapshot = {
+    wsConnected: false,
+    callState: "idle",
+    activeCall: null,
+    micMuted: false,
+    speakerEnabled: true,
+    lastError: null,
+    reconnectAttempts: 0,
+  };
+
+  subscribe(fn: (snap: VoipClientSnapshot) => void): () => void {
+    this.listeners.add(fn);
+    fn(this.snapshot);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit(patch: Partial<VoipClientSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const fn of this.listeners) {
+      fn(this.snapshot);
+    }
+  }
+
+  getSnapshot(): VoipClientSnapshot {
+    return this.snapshot;
+  }
+
+  async connect(): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+
+    try {
+      const tokenRes = await fetch("/api/voip/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "android_client" }),
+      });
+      const data = (await tokenRes.json().catch(() => ({}))) as {
+        token?: string;
+        wsUrl?: string;
+        iceServers?: RTCIceServer[];
+        error?: string;
+      };
+      if (!tokenRes.ok || !data.token || !data.wsUrl) {
+        this.emit({
+          wsConnected: false,
+          lastError: data.error || "Failed to obtain VoIP call token.",
+        });
+        return false;
+      }
+
+      const sep = data.wsUrl.includes("?") ? "&" : "?";
+      const ws = new WebSocket(`${data.wsUrl}${sep}token=${encodeURIComponent(data.token)}`);
+      this.ws = ws;
+
+      return await new Promise<boolean>((resolve) => {
+        const timeout = setTimeout(() => {
+          resolve(false);
+        }, 6000);
+
+        ws.onopen = () => {
+          clearTimeout(timeout);
+          const wasReconnecting = this.snapshot.callState === "reconnecting";
+          this.emit({
+            wsConnected: true,
+            lastError: null,
+            reconnectAttempts: 0,
+          });
+          if (wasReconnecting && this.snapshot.activeCall) {
+            ws.send(
+              JSON.stringify({
+                type: "call.reconnect",
+                callId: this.snapshot.activeCall.callId,
+              })
+            );
+          }
+          resolve(true);
+        };
+
+        ws.onmessage = (evt) => {
+          this.handleWsMessage(evt.data, data.iceServers || []);
+        };
+
+        ws.onerror = () => {
+          clearTimeout(timeout);
+          this.emit({
+            wsConnected: false,
+            lastError: "VoIP WebSocket connection failed.",
+          });
+          resolve(false);
+        };
+
+        ws.onclose = () => {
+          this.ws = null;
+          const active =
+            this.snapshot.callState === "connected" ||
+            this.snapshot.callState === "connecting" ||
+            this.snapshot.callState === "reconnecting";
+          this.emit({
+            wsConnected: false,
+            ...(active ? { callState: "reconnecting" } : {}),
+          });
+          if (!this.disposed && active) {
+            this.scheduleReconnect();
+          }
+        };
+      });
+    } catch (err) {
+      this.emit({
+        wsConnected: false,
+        lastError: err instanceof Error ? err.message : "VoIP connection error.",
+      });
+      return false;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.disposed) return;
+    const attempt = this.snapshot.reconnectAttempts + 1;
+    if (attempt > 5) {
+      this.emit({
+        callState: "failed",
+        lastError: "Call lost: could not reconnect to Linux VoIP server.",
+      });
+      this.cleanupMedia();
+      return;
+    }
+    const delayMs = Math.min(8000, 1000 * 2 ** (attempt - 1));
+    this.emit({ reconnectAttempts: attempt });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connect();
+    }, delayMs);
+  }
+
+  private async ensureAudioPeerConnection(
+    iceServers: RTCIceServer[]
+  ): Promise<RTCPeerConnection> {
+    if (!this.localStream) {
+      this.localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      for (const track of this.localStream.getAudioTracks()) {
+        track.enabled = !this.snapshot.micMuted;
+      }
+    }
+
+    if (this.pc) return this.pc;
+
+    const pc = new RTCPeerConnection({ iceServers });
+    this.pc = pc;
+
+    for (const track of this.localStream.getAudioTracks()) {
+      pc.addTrack(track, this.localStream);
+    }
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "webrtc.ice", candidate: e.candidate }));
+      }
+    };
+
+    pc.ontrack = (e) => {
+      if (!this.remoteAudio && typeof Audio !== "undefined") {
+        this.remoteAudio = new Audio();
+        this.remoteAudio.autoplay = true;
+      }
+      if (this.remoteAudio && e.streams[0]) {
+        this.remoteAudio.srcObject = e.streams[0];
+        this.remoteAudio.muted = !this.snapshot.speakerEnabled;
+        void this.remoteAudio.play().catch(() => undefined);
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (
+        pc.iceConnectionState === "disconnected" &&
+        this.snapshot.callState === "connected"
+      ) {
+        this.emit({ callState: "reconnecting" });
+        if (typeof pc.restartIce === "function") {
+          pc.restartIce();
+        }
+      } else if (pc.iceConnectionState === "failed") {
+        this.emit({
+          callState: "failed",
+          lastError: "WebRTC audio connection failed.",
+        });
+      }
+    };
+
+    return pc;
+  }
+
+  private handleWsMessage(raw: unknown, iceServers: RTCIceServer[]): void {
+    if (typeof raw !== "string") return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg.type === "session.ready") {
+      const call = (msg.activeCall as VoipCallSession | null) ?? null;
+      this.emit({
+        activeCall: call,
+        callState: call?.state ?? "idle",
+      });
+      return;
+    }
+
+    if (msg.type === "call.incoming" && msg.call) {
+      const call = msg.call as VoipCallSession;
+      this.emit({ activeCall: call, callState: "ringing", lastError: null });
+      return;
+    }
+
+    if (msg.type === "call.state" && msg.call) {
+      const call = msg.call as VoipCallSession;
+      this.emit({ activeCall: call, callState: call.state });
+      if (call.state === "ended" || call.state === "failed") {
+        this.cleanupMedia();
+      }
+      return;
+    }
+
+    if (msg.type === "webrtc.offer" && msg.sdp) {
+      void (async () => {
+        const pc = await this.ensureAudioPeerConnection(iceServers);
+        await pc.setRemoteDescription(
+          new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit)
+        );
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        this.ws?.send(JSON.stringify({ type: "webrtc.answer", sdp: answer }));
+      })().catch((err) => {
+        this.emit({
+          callState: "failed",
+          lastError: err instanceof Error ? err.message : "WebRTC offer failed.",
+        });
+      });
+      return;
+    }
+
+    if (msg.type === "webrtc.answer" && msg.sdp && this.pc) {
+      void this.pc.setRemoteDescription(
+        new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit)
+      );
+      return;
+    }
+
+    if (msg.type === "webrtc.ice" && msg.candidate && this.pc) {
+      void this.pc.addIceCandidate(
+        new RTCIceCandidate(msg.candidate as RTCIceCandidateInit)
+      );
+    }
+  }
+
+  async startCallToUltron(): Promise<void> {
+    this.emit({ callState: "connecting", lastError: null });
+    const ok = await this.connect();
+    if (!ok || !this.ws) {
+      this.emit({
+        callState: "failed",
+        lastError: this.snapshot.lastError || "Linux VoIP server unreachable.",
+      });
+      return;
+    }
+    try {
+      await this.ensureAudioPeerConnection([
+        { urls: "stun:stun.l.google.com:19302" },
+      ]);
+      this.ws.send(JSON.stringify({ type: "call.initiate" }));
+    } catch (err) {
+      this.emit({
+        callState: "failed",
+        lastError:
+          err instanceof Error
+            ? err.message
+            : "Microphone permission is required for audio calling.",
+      });
+      this.cleanupMedia();
+    }
+  }
+
+  async answerIncomingCall(): Promise<void> {
+    const callId = this.snapshot.activeCall?.callId;
+    if (!callId || !this.ws) return;
+    this.emit({ callState: "connecting", lastError: null });
+    try {
+      await this.ensureAudioPeerConnection([
+        { urls: "stun:stun.l.google.com:19302" },
+      ]);
+      this.ws.send(JSON.stringify({ type: "call.answer", callId }));
+    } catch (err) {
+      this.emit({
+        callState: "failed",
+        lastError:
+          err instanceof Error ? err.message : "Failed to answer call.",
+      });
+      this.cleanupMedia();
+    }
+  }
+
+  rejectIncomingCall(): void {
+    const callId = this.snapshot.activeCall?.callId;
+    if (callId && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "call.reject", callId }));
+    }
+    this.emit({ callState: "ended" });
+    this.cleanupMedia();
+  }
+
+  hangUp(): void {
+    const callId = this.snapshot.activeCall?.callId;
+    if (callId && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "call.hangup", callId }));
+    }
+    this.emit({ callState: "ended" });
+    this.cleanupMedia();
+  }
+
+  setMicMuted(muted: boolean): void {
+    this.emit({ micMuted: muted });
+    if (this.localStream) {
+      for (const track of this.localStream.getAudioTracks()) {
+        track.enabled = !muted;
+      }
+    }
+  }
+
+  setSpeakerEnabled(enabled: boolean): void {
+    this.emit({ speakerEnabled: enabled });
+    if (this.remoteAudio) {
+      this.remoteAudio.muted = !enabled;
+    }
+  }
+
+  private cleanupMedia(): void {
+    if (this.pc) {
+      this.pc.close();
+      this.pc = null;
+    }
+    if (this.localStream) {
+      for (const track of this.localStream.getTracks()) {
+        track.stop();
+      }
+      this.localStream = null;
+    }
+    if (this.remoteAudio) {
+      this.remoteAudio.srcObject = null;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.cleanupMedia();
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.listeners.clear();
+  }
+}
