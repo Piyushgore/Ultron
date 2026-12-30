@@ -50,3 +50,4 @@ next-env.d.ts
 /.agent-dist/
 /.ultron-agent/
 *.log
+voip-server/node_modules/
