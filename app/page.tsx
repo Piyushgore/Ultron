@@ -1,12 +1,16 @@
 "use client";
 
 import {
+  FileText,
   Languages,
+  Loader2,
+  Paperclip,
   Send,
   Sparkles,
   Trash2,
   TrendingUp,
   Users,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentStatusCard } from "@/components/AgentStatusCard";
@@ -83,8 +87,19 @@ export default function HomePage() {
     createCheckingBootReport(0)
   );
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [attachedDoc, setAttachedDoc] = useState<{
+    filename: string;
+    mimeType: string;
+    extractedText: string;
+    charCount: number;
+    truncated: boolean;
+    extractionMethod: string;
+  } | null>(null);
+  const [isScanningDoc, setIsScanningDoc] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const memoriesRef = useRef<MemoryItem[]>(memories);
   const messagesRef = useRef<ChatMessage[]>(messages);
   const mutedRef = useRef<boolean>(muted);
@@ -294,9 +309,51 @@ export default function HomePage() {
     };
   }, [messages]);
 
+  const handleDocumentUpload = useCallback(async (file: File) => {
+    setDocError(null);
+    setIsScanningDoc(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/documents/scan", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        filename?: string;
+        mimeType?: string;
+        extractedText?: string;
+        charCount?: number;
+        truncated?: boolean;
+        extractionMethod?: string;
+      };
+      if (!res.ok || !data.extractedText) {
+        throw new Error(data.error || "Failed to scan document.");
+      }
+      setAttachedDoc({
+        filename: data.filename || file.name,
+        mimeType: data.mimeType || file.type || "text/plain",
+        extractedText: data.extractedText,
+        charCount: data.charCount || data.extractedText.length,
+        truncated: Boolean(data.truncated),
+        extractionMethod: data.extractionMethod || "utf8_text",
+      });
+    } catch (err) {
+      setDocError(
+        err instanceof Error ? err.message : "Could not scan uploaded document."
+      );
+    } finally {
+      setIsScanningDoc(false);
+    }
+  }, []);
+
   const sendMessage = useCallback(
     async (rawText: string) => {
-      const trimmed = rawText.trim();
+      const doc = attachedDoc;
+      const trimmed =
+        rawText.trim() ||
+        (doc ? `Scan and analyze this document: ${doc.filename}` : "");
       if (!trimmed || isThinkingRef.current) {
         return;
       }
@@ -305,16 +362,21 @@ export default function HomePage() {
       const priorMessages = messagesRef.current.filter(
         (m) => m.id !== "ultron-welcome"
       );
+      const displayContent = doc
+        ? `[Document: ${doc.filename}]\n${trimmed}`
+        : trimmed;
       const userMsg: ChatMessage = {
         id: `user-${Date.now()}`,
         role: "user",
-        content: trimmed,
+        content: displayContent,
         timestamp: new Date().toISOString(),
       };
 
       const nextHistory = [...messagesRef.current, userMsg];
       setMessages(nextHistory);
       setInputText("");
+      setAttachedDoc(null);
+      setDocError(null);
       isThinkingRef.current = true;
       setIsThinking(true);
 
@@ -329,6 +391,16 @@ export default function HomePage() {
               content: m.content,
             })),
             memories: memoriesRef.current,
+            ...(doc
+              ? {
+                  documentContext: {
+                    filename: doc.filename,
+                    mimeType: doc.mimeType,
+                    content: doc.extractedText,
+                    truncated: doc.truncated,
+                  },
+                }
+              : {}),
           }),
         });
 
@@ -887,172 +959,295 @@ export default function HomePage() {
         googleStatus={googleStatus}
       />
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-3 pb-6 pt-2 sm:px-6">
+      <main
+        className={`mx-auto flex w-full flex-1 flex-col px-3 pb-6 pt-2 transition-all duration-300 sm:px-6 ${
+          messages.some((m) => m.id !== "ultron-welcome") ||
+          isThinking ||
+          Boolean(attachedDoc)
+            ? "max-w-7xl"
+            : "max-w-5xl"
+        }`}
+      >
         {apiBanner && (
           <div className="mb-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-mono text-amber-200">
             {apiBanner}
           </div>
         )}
 
-        <section className="relative rounded-3xl border border-[#ff3046]/25 bg-[#06060b]/80 px-4 py-4 shadow-[0_0_60px_rgba(255,48,70,0.08)] backdrop-blur-md">
-          <UltronCore
-            state={coreState}
-            audioLevel={activeAudioLevel}
-            interimTranscript={voice.snapshot.interimTranscript}
-            speechSupported={voice.snapshot.capabilities.recognitionSupported}
-            onMicToggle={handleMicToggle}
-            onStopSpeaking={voice.stopSpeaking}
-          />
+        {(() => {
+          const chatStarted =
+            messages.some((m) => m.id !== "ultron-welcome") ||
+            isThinking ||
+            Boolean(attachedDoc);
 
-          <VoiceStatusBar
-            snapshot={voice.snapshot}
-            reducedMotion={reducedMotion}
-            onStartContinuous={() => {
-              void voice.startContinuousSession();
-            }}
-            onEndConversation={voice.endConversation}
-            onStopSpeaking={voice.stopSpeaking}
-            onAuditionVoice={voice.auditionVoice}
-            onRefreshProviders={() => {
-              void voice.refreshTtsProviders();
-            }}
-            onUpdateSettings={(patch) => {
-              if (patch.speechEnabled !== undefined) {
-                setMuted(!patch.speechEnabled);
+          return (
+            <div
+              className={
+                chatStarted
+                  ? "flex flex-1 flex-col gap-4 lg:flex-row lg:items-start"
+                  : "flex flex-1 flex-col"
               }
-              voice.updateSettings(patch);
-            }}
-          />
-
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/50 px-2 py-1 text-xs font-mono">
-              <Languages className="h-3.5 w-3.5 text-[#00e5ff]" />
-              <select
-                value={langMode}
-                onChange={(e) => setLangMode(e.target.value as VoiceLangMode)}
-                aria-label="Speech Recognition Language"
-                className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
+            >
+              <div
+                className={
+                  chatStarted
+                    ? "flex flex-col gap-3 lg:w-[340px] lg:shrink-0 lg:sticky lg:top-4"
+                    : "flex flex-col"
+                }
               >
-                <option value="auto" className="bg-[#090910]">
-                  EN / Hinglish
-                </option>
-                <option value="mr-IN" className="bg-[#090910]">
-                  मराठी (Marathi)
-                </option>
-                <option value="hi-IN" className="bg-[#090910]">
-                  हिन्दी (Hindi)
-                </option>
-              </select>
-            </div>
+                <section className="relative rounded-3xl border border-[#ff3046]/25 bg-[#06060b]/80 px-4 py-4 shadow-[0_0_60px_rgba(255,48,70,0.08)] backdrop-blur-md">
+                  <UltronCore
+                    state={coreState}
+                    audioLevel={activeAudioLevel}
+                    interimTranscript={voice.snapshot.interimTranscript}
+                    speechSupported={
+                      voice.snapshot.capabilities.recognitionSupported
+                    }
+                    compact={chatStarted}
+                    onMicToggle={handleMicToggle}
+                    onStopSpeaking={voice.stopSpeaking}
+                  />
 
-            <button
-              type="button"
-              onClick={() => setMeetingOpen(true)}
-              className="flex items-center gap-1.5 rounded-full border border-[#ff3046]/45 bg-[#ff3046]/15 px-3.5 py-1.5 text-xs font-mono text-white hover:bg-[#ff3046]/25 cursor-pointer"
-            >
-              <Users className="h-3.5 w-3.5 text-[#ff3046]" />
-              <span>Meeting Mode</span>
-            </button>
+                  <VoiceStatusBar
+                    snapshot={voice.snapshot}
+                    reducedMotion={reducedMotion}
+                    onStartContinuous={() => {
+                      void voice.startContinuousSession();
+                    }}
+                    onEndConversation={voice.endConversation}
+                    onStopSpeaking={voice.stopSpeaking}
+                    onAuditionVoice={voice.auditionVoice}
+                    onRefreshProviders={() => {
+                      void voice.refreshTtsProviders();
+                    }}
+                    onUpdateSettings={(patch) => {
+                      if (patch.speechEnabled !== undefined) {
+                        setMuted(!patch.speechEnabled);
+                      }
+                      voice.updateSettings(patch);
+                    }}
+                  />
 
-            <button
-              type="button"
-              onClick={() => setBriefOpen(true)}
-              className="flex items-center gap-1.5 rounded-full border border-[#00e5ff]/45 bg-[#00e5ff]/15 px-3.5 py-1.5 text-xs font-mono text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer"
-            >
-              <TrendingUp className="h-3.5 w-3.5" />
-              <span>Morning Brief</span>
-            </button>
-          </div>
-        </section>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <div className="flex items-center gap-1 rounded-full border border-white/15 bg-black/50 px-2 py-1 text-xs font-mono">
+                      <Languages className="h-3.5 w-3.5 text-[#00e5ff]" />
+                      <select
+                        value={langMode}
+                        onChange={(e) =>
+                          setLangMode(e.target.value as VoiceLangMode)
+                        }
+                        aria-label="Speech Recognition Language"
+                        className="bg-transparent text-xs text-zinc-200 focus:outline-none cursor-pointer"
+                      >
+                        <option value="auto" className="bg-[#090910]">
+                          EN / Hinglish
+                        </option>
+                        <option value="mr-IN" className="bg-[#090910]">
+                          मराठी (Marathi)
+                        </option>
+                        <option value="hi-IN" className="bg-[#090910]">
+                          हिन्दी (Hindi)
+                        </option>
+                      </select>
+                    </div>
 
-        <AgentStatusCard />
+                    <button
+                      type="button"
+                      onClick={() => setMeetingOpen(true)}
+                      className="flex items-center gap-1.5 rounded-full border border-[#ff3046]/45 bg-[#ff3046]/15 px-3.5 py-1.5 text-xs font-mono text-white hover:bg-[#ff3046]/25 cursor-pointer"
+                    >
+                      <Users className="h-3.5 w-3.5 text-[#ff3046]" />
+                      <span>Meeting Mode</span>
+                    </button>
 
-        <section className="mt-4 flex flex-1 flex-col rounded-3xl border border-white/10 bg-[#05050a]/90 p-3 sm:p-5">
-          <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-zinc-400">
-              <Sparkles className="h-3.5 w-3.5 text-[#ff3046]" />
-              <span>Neural Transcript &bull; {memories.length} Memories Active</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMessages([WELCOME_MESSAGE]);
-                fetch("/api/chat-history", { method: "DELETE" }).catch(
-                  () => undefined
-                );
-              }}
-              className="flex items-center gap-1 text-[11px] font-mono text-zinc-500 hover:text-[#ff3046] cursor-pointer"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span>Clear Chat</span>
-            </button>
-          </div>
+                    <button
+                      type="button"
+                      onClick={() => setBriefOpen(true)}
+                      className="flex items-center gap-1.5 rounded-full border border-[#00e5ff]/45 bg-[#00e5ff]/15 px-3.5 py-1.5 text-xs font-mono text-[#00e5ff] hover:bg-[#00e5ff]/25 cursor-pointer"
+                    >
+                      <TrendingUp className="h-3.5 w-3.5" />
+                      <span>Morning Brief</span>
+                    </button>
+                  </div>
+                </section>
 
-          <div className="flex-1 space-y-4 overflow-y-auto pr-1 max-h-[420px] min-h-[220px]">
-            {messages.map((msg) => (
-              <MessageRenderer
-                key={msg.id}
-                message={msg}
-                computerUiState={computerUiByMsgId[msg.id]}
-                onApproveCalendar={handleApproveCalendar}
-                onDismissCalendar={handleDismissCalendar}
-                onApproveComms={handleApproveComms}
-                onDismissComms={handleDismissComms}
-                onApproveCall={handleApproveCall}
-                onDismissCall={handleDismissCall}
-                onToggleComputerHighRisk={handleToggleComputerHighRisk}
-                onApproveComputer={handleApproveComputer}
-                onRejectComputer={handleRejectComputer}
-              />
-            ))}
-            {isThinking && (
-              <div className="flex items-center gap-2 px-2 text-xs font-mono text-[#00e5ff]">
-                <span className="h-2 w-2 rounded-full bg-[#ff3046] animate-ping" />
-                <span>ULTRON is computing response...</span>
+                <AgentStatusCard />
               </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
 
-          <div className="mt-4 space-y-2">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                sendMessage(inputText);
-              }}
-              className="flex items-center gap-2 rounded-2xl border border-white/15 bg-black/75 p-2 focus-within:border-[#ff3046]/60"
-            >
-              <PushToTalkComposerControls
-                snapshot={voice.snapshot}
-                isBusy={isThinking}
-                onStartPtt={() => {
-                  void voice.startPushToTalk();
-                }}
-                onStopPtt={voice.stopPushToTalk}
-                onCancelPtt={voice.cancelPushToTalk}
-                onDraftChange={voice.setDraftTranscript}
-                onSubmitDraft={() => {
-                  void voice.submitPushToTalk();
-                }}
-              />
-              <input
-                type="text"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder='Type or speak: "meeting kal 4 baje set karo" / "EMPOWERLIFE4U reel idea"...'
-                className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!inputText.trim() || isThinking}
-                className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-40 cursor-pointer"
+              <section
+                className={`flex flex-1 flex-col rounded-3xl border border-white/10 bg-[#05050a]/90 p-3 sm:p-5 ${
+                  chatStarted
+                    ? "min-w-0 min-h-[70vh] lg:min-h-[calc(100vh-120px)]"
+                    : "mt-4"
+                }`}
               >
-                <Send className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Send</span>
-              </button>
-            </form>
-          </div>
-        </section>
+                <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-zinc-400">
+                    <Sparkles className="h-3.5 w-3.5 text-[#ff3046]" />
+                    <span>
+                      Neural Transcript &bull; {memories.length} Memories Active
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMessages([WELCOME_MESSAGE]);
+                      setAttachedDoc(null);
+                      setDocError(null);
+                      fetch("/api/chat-history", { method: "DELETE" }).catch(
+                        () => undefined
+                      );
+                    }}
+                    className="flex items-center gap-1 text-[11px] font-mono text-zinc-500 hover:text-[#ff3046] cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Clear Chat</span>
+                  </button>
+                </div>
+
+                <div
+                  className={`flex-1 space-y-4 overflow-y-auto pr-1 ${
+                    chatStarted
+                      ? "min-h-[420px] lg:max-h-[calc(100vh-255px)]"
+                      : "max-h-[420px] min-h-[220px]"
+                  }`}
+                >
+                  {messages.map((msg) => (
+                    <MessageRenderer
+                      key={msg.id}
+                      message={msg}
+                      computerUiState={computerUiByMsgId[msg.id]}
+                      onApproveCalendar={handleApproveCalendar}
+                      onDismissCalendar={handleDismissCalendar}
+                      onApproveComms={handleApproveComms}
+                      onDismissComms={handleDismissComms}
+                      onApproveCall={handleApproveCall}
+                      onDismissCall={handleDismissCall}
+                      onToggleComputerHighRisk={handleToggleComputerHighRisk}
+                      onApproveComputer={handleApproveComputer}
+                      onRejectComputer={handleRejectComputer}
+                    />
+                  ))}
+                  {isThinking && (
+                    <div className="flex items-center gap-2 px-2 text-xs font-mono text-[#00e5ff]">
+                      <span className="h-2 w-2 rounded-full bg-[#ff3046] animate-ping" />
+                      <span>ULTRON is computing response...</span>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <div className="mt-4 space-y-2">
+                  {docError && (
+                    <div className="flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-mono text-rose-200">
+                      <span>{docError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDocError(null)}
+                        className="text-rose-300 hover:text-white cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  {attachedDoc && (
+                    <div className="flex items-center justify-between rounded-xl border border-[#00e5ff]/40 bg-[#00e5ff]/10 px-3 py-1.5 text-xs font-mono text-[#00e5ff]">
+                      <div className="flex items-center gap-2 truncate">
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate font-semibold">
+                          {attachedDoc.filename}
+                        </span>
+                        <span className="text-[10px] text-zinc-300">
+                          ({attachedDoc.charCount.toLocaleString()} chars •{" "}
+                          {attachedDoc.extractionMethod})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAttachedDoc(null)}
+                        aria-label="Remove attached document"
+                        className="ml-2 text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      sendMessage(inputText);
+                    }}
+                    className="flex items-center gap-2 rounded-2xl border border-white/15 bg-black/75 p-2 focus-within:border-[#ff3046]/60"
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".pdf,.docx,.txt,.md,.csv,.json,.log,.xml,.yaml,.yml,.ts,.tsx,.js,.jsx,.py,.html,.css,.sql,.png,.jpg,.jpeg,.webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) {
+                          void handleDocumentUpload(file);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isScanningDoc || isThinking}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Upload document for ULTRON to scan (PDF, DOCX, TXT, MD, CSV, JSON, Code, Images)"
+                      aria-label="Upload document"
+                      className="flex items-center justify-center rounded-xl border border-white/15 bg-white/5 p-2 text-zinc-300 hover:border-[#00e5ff]/60 hover:text-[#00e5ff] disabled:opacity-40 cursor-pointer"
+                    >
+                      {isScanningDoc ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-[#00e5ff]" />
+                      ) : (
+                        <Paperclip className="h-4 w-4" />
+                      )}
+                    </button>
+                    <PushToTalkComposerControls
+                      snapshot={voice.snapshot}
+                      isBusy={isThinking}
+                      onStartPtt={() => {
+                        void voice.startPushToTalk();
+                      }}
+                      onStopPtt={voice.stopPushToTalk}
+                      onCancelPtt={voice.cancelPushToTalk}
+                      onDraftChange={voice.setDraftTranscript}
+                      onSubmitDraft={() => {
+                        void voice.submitPushToTalk();
+                      }}
+                    />
+                    <input
+                      type="text"
+                      value={inputText}
+                      onChange={(e) => setInputText(e.target.value)}
+                      placeholder={
+                        attachedDoc
+                          ? `Ask about ${attachedDoc.filename}...`
+                          : 'Type or speak: "meeting kal 4 baje set karo" / upload a document...'
+                      }
+                      className="flex-1 bg-transparent px-2.5 py-1.5 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={
+                        (!inputText.trim() && !attachedDoc) ||
+                        isThinking ||
+                        isScanningDoc
+                      }
+                      className="flex items-center gap-1.5 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ff475b] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Send</span>
+                    </button>
+                  </form>
+                </div>
+              </section>
+            </div>
+          );
+        })()}
       </main>
 
       <MeetingModeModal

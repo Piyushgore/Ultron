@@ -132,6 +132,12 @@ export async function generateUltronChatReply(params: {
   calendarEvents?: CalendarEventItem[];
   recentComms?: CommsItem[];
   studioContext?: string;
+  documentContext?: {
+    filename: string;
+    mimeType: string;
+    content: string;
+    truncated?: boolean;
+  };
   capabilities?: UltronCapabilitySnapshot;
   taskRunner?: typeof routeStructuredTask;
 }): Promise<{
@@ -202,12 +208,21 @@ ${computerTaskInstruction}`;
     ? `\n\nYOUTUBE STUDIO PERSISTED STATE (TRUTHFUL FACTS ONLY — NEVER INVENT PROGRESS OR CONFUSE IDEA APPROVAL, PRODUCTION COMPLETION, PUBLISHING APPROVAL, AND YOUTUBE UPLOAD):\n${params.studioContext}`
     : "";
 
-  const useFastModel = !isComplexPrompt(params.message);
+  const documentSection = params.documentContext
+    ? `\n\nATTACHED SCANNED DOCUMENT (${params.documentContext.filename} | ${params.documentContext.mimeType}${params.documentContext.truncated ? " | TRUNCATED" : ""}):\n---\n${params.documentContext.content}\n---\nAnalyze this document truthfully based only on its actual extracted content.`
+    : "";
+
+  const useFastModel = !params.documentContext && !isComplexPrompt(params.message);
   const runner = params.taskRunner || routeStructuredTask;
 
   const result = await runner({
     taskName: "chat_reply",
-    prompt: params.message + calendarContext + commsContext + studioSection,
+    prompt:
+      params.message +
+      calendarContext +
+      commsContext +
+      studioSection +
+      documentSection,
     systemInstruction,
     history: params.history,
     groqSchema: GROQ_CHAT_SCHEMA,

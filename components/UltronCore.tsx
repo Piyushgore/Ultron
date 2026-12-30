@@ -33,6 +33,7 @@ export function UltronCore(props: {
   audioLevel: number;
   interimTranscript: string;
   speechSupported: boolean;
+  compact?: boolean;
   onMicToggle: () => void;
   onStopSpeaking: () => void;
 }) {
@@ -41,6 +42,7 @@ export function UltronCore(props: {
     audioLevel,
     interimTranscript,
     speechSupported,
+    compact = false,
     onMicToggle,
     onStopSpeaking,
   } = props;
@@ -96,7 +98,11 @@ export function UltronCore(props: {
       : "animate-ultron-spin-reverse";
 
   return (
-    <div className="relative flex flex-col items-center justify-center py-4 sm:py-6 select-none overflow-hidden">
+    <div
+      className={`relative flex flex-col items-center justify-center select-none overflow-hidden ${
+        compact ? "py-2" : "py-4 sm:py-6"
+      }`}
+    >
       <div
         className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-px opacity-30"
         style={{
@@ -110,7 +116,13 @@ export function UltronCore(props: {
       <div className="pointer-events-none absolute left-3 bottom-3 h-4 w-4 border-l-2 border-b-2 border-[#ff3046]/45" />
       <div className="pointer-events-none absolute right-3 bottom-3 h-4 w-4 border-r-2 border-b-2 border-[#ff3046]/45" />
 
-      <div className="relative flex h-64 w-64 items-center justify-center sm:h-76 sm:w-76">
+      <div
+        className={`relative flex items-center justify-center transition-all duration-300 ${
+          compact
+            ? "h-44 w-44 sm:h-48 sm:w-48"
+            : "h-64 w-64 sm:h-76 sm:w-76"
+        }`}
+      >
         <div
           className="pointer-events-none absolute inset-2 rounded-full transition-opacity duration-200 blur-2xl"
           style={{
@@ -280,54 +292,55 @@ export function UltronCore(props: {
           </>
         )}
 
-        {/* Layer 6: Central Singularity Reactor & Razor Iris */}
+        {/* Layer 6: Central Singularity Reactor & U.L.T.R.O.N Core */}
         <div
-          className={`relative flex h-32 w-32 items-center justify-center rounded-full border border-[#ff4d63]/75 transition-transform duration-75 sm:h-36 sm:w-36 ${
-            isListening ? "animate-ultron-pulse" : ""
-          }`}
+          className={`relative flex items-center justify-center rounded-full border border-[#ff4d63]/75 transition-transform duration-75 ${
+            compact
+              ? "h-24 w-24 sm:h-28 sm:w-28"
+              : "h-32 w-32 sm:h-36 sm:w-36"
+          } ${isListening ? "animate-ultron-pulse" : ""}`}
           style={{
             transform: `scale(${dynamicScale})`,
             background:
-              "radial-gradient(circle at 50% 50%, #fff4f6 0%, #ff475e 22%, #d90b2c 54%, #2b0209 84%, #090307 100%)",
-            boxShadow: `0 0 ${coreGlowPx}px rgba(255, 36, 62, 0.9), inset 0 0 26px rgba(255, 255, 255, 0.45), 0 0 95px rgba(0, 229, 255, ${
+              "radial-gradient(circle at 50% 50%, #3b0812 0%, #9b0b22 45%, #2b0209 80%, #090307 100%)",
+            boxShadow: `0 0 ${coreGlowPx}px rgba(255, 36, 62, 0.9), inset 0 0 24px rgba(0, 229, 255, 0.3), 0 0 95px rgba(0, 229, 255, ${
               isSpeaking ? 0.28 + audioLevel * 0.5 : 0.2
             })`,
           }}
         >
-          {/* Rotating Geometric Core Iris */}
+          {/* Rotating Outer Geometric Core Iris */}
           <svg
             viewBox="0 0 120 120"
             className={`pointer-events-none absolute inset-0 h-full w-full ${outerSpinClass}`}
           >
             <polygon
-              points="60,12 108,60 60,108 12,60"
+              points="60,10 110,60 60,110 10,60"
               fill="none"
-              stroke="rgba(0, 229, 255, 0.85)"
-              strokeWidth="1.6"
+              stroke="rgba(0, 229, 255, 0.8)"
+              strokeWidth="1.4"
             />
             <polygon
-              points="60,22 98,60 60,98 22,60"
+              points="60,18 102,60 60,102 18,60"
               fill="none"
-              stroke="rgba(255, 255, 255, 0.65)"
+              stroke="rgba(255, 255, 255, 0.55)"
               strokeWidth="1"
               transform="rotate(45 60 60)"
             />
-            <line x1="60" y1="6" x2="60" y2="24" stroke="#ffffff" strokeWidth="2" />
-            <line x1="60" y1="96" x2="60" y2="114" stroke="#ffffff" strokeWidth="2" />
-            <line x1="6" y1="60" x2="24" y2="60" stroke="#00e5ff" strokeWidth="2" />
-            <line x1="96" y1="60" x2="114" y2="60" stroke="#00e5ff" strokeWidth="2" />
           </svg>
 
-          {/* Inner Dark Titanium Housing + White-Hot Singularity Eye */}
-          <div className="relative flex h-12 w-12 items-center justify-center rounded-full border border-white/75 bg-[#120307]/75 shadow-[inset_0_0_14px_rgba(255,48,70,0.8)] backdrop-blur-sm">
-            <div
-              className="h-4 w-4 rotate-45 bg-white shadow-[0_0_22px_#ffffff,0_0_40px_#ff3046] transition-transform duration-75"
-              style={{
-                transform: `rotate(45deg) scale(${
-                  1 + (isSpeaking || isListening ? audioLevel * 0.75 : 0)
-                })`,
-              }}
-            />
+          {/* Clean Central U.L.T.R.O.N Badge */}
+          <div
+            className={`relative flex items-center justify-center rounded-full border border-[#00e5ff]/65 bg-[#09030a]/90 shadow-[inset_0_0_16px_rgba(255,48,70,0.7),0_0_18px_rgba(0,229,255,0.28)] backdrop-blur-sm ${
+              compact ? "h-16 w-16" : "h-20 w-20 sm:h-24 sm:w-24"
+            }`}
+          >
+            <span
+              className={`font-mono font-bold text-white tracking-[0.16em] drop-shadow-[0_0_10px_rgba(0,229,255,0.85)] ${
+                compact ? "text-[8px]" : "text-[9px] sm:text-[11px]"
+              }`}
+            >
+              U.L.T.R.O.N
+            </span>
           </div>
         </div>
       </div>

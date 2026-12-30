@@ -85,6 +85,19 @@ export async function handleChatPost(
     const clientMemories = hasClientMemories
       ? (body.memories as MemoryItem[])
       : [];
+    const rawDoc = body?.documentContext;
+    const documentContext =
+      rawDoc &&
+      typeof rawDoc === "object" &&
+      typeof rawDoc.content === "string" &&
+      rawDoc.content.trim()
+        ? {
+            filename: String(rawDoc.filename || "document").slice(0, 180),
+            mimeType: String(rawDoc.mimeType || "text/plain").slice(0, 120),
+            content: rawDoc.content.slice(0, 24_500),
+            truncated: Boolean(rawDoc.truncated),
+          }
+        : undefined;
 
     if (!message) {
       return NextResponse.json(
@@ -251,6 +264,7 @@ export async function handleChatPost(
       calendarEvents,
       recentComms,
       studioContext,
+      documentContext,
       capabilities,
     });
     const aiMs = Date.now() - aiStart;
