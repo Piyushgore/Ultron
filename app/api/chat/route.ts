@@ -28,6 +28,10 @@ import {
   buildStudioContextSummary,
   mentionsYouTubeStudio,
 } from "@/lib/server/youtube-studio/chat-context";
+import {
+  browsePublicWebForChat,
+  shouldUseCloudWebBrowser,
+} from "@/lib/server/web-browser";
 import type {
   CalendarEventItem,
   CalendarProposal,
@@ -106,8 +110,10 @@ export async function handleChatPost(
       );
     }
 
+    const webIntent = shouldUseCloudWebBrowser(message);
     const needLiveComputerCheck =
       !deps?.capabilitiesOverride &&
+      !webIntent.shouldBrowse &&
       (mentionsComputerControl(message) || isCinematicIntroRequest(message));
     const needStudioContext = mentionsYouTubeStudio(message);
 
@@ -117,6 +123,7 @@ export async function handleChatPost(
       vaultComms,
       computerStatusRes,
       studioContext,
+      webContext,
     ] = await Promise.all([
       hasClientMemories
         ? Promise.resolve(null)
@@ -147,6 +154,13 @@ export async function handleChatPost(
             "YouTube Studio context temporarily unavailable."
           )
         : Promise.resolve(undefined),
+      webIntent.shouldBrowse
+        ? withBoundedTimeout(
+            browsePublicWebForChat({ message, url: webIntent.url }),
+            10000,
+            null
+          )
+        : Promise.resolve(null),
     ]);
 
     const baseMemories = hasClientMemories
@@ -265,6 +279,7 @@ export async function handleChatPost(
       recentComms,
       studioContext,
       documentContext,
+      webContext,
       capabilities,
     });
     const aiMs = Date.now() - aiStart;

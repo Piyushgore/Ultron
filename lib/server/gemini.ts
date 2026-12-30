@@ -36,6 +36,7 @@ import {
   validateVoiceCallPayload,
   validateYouTubeDraftsPayload,
 } from "@/lib/server/ai/validation";
+import type { CloudWebContext } from "@/lib/server/web-browser";
 import type {
   CalendarEventItem,
   CalendarProposal,
@@ -138,6 +139,7 @@ export async function generateUltronChatReply(params: {
     content: string;
     truncated?: boolean;
   };
+  webContext?: CloudWebContext | null;
   capabilities?: UltronCapabilitySnapshot;
   taskRunner?: typeof routeStructuredTask;
 }): Promise<{
@@ -153,7 +155,11 @@ export async function generateUltronChatReply(params: {
   const computerDisconnected =
     params.capabilities !== undefined && !params.capabilities.computerAgent.connected;
 
-  if (computerDisconnected && mentionsComputerControl(params.message)) {
+  if (
+    computerDisconnected &&
+    !params.webContext &&
+    mentionsComputerControl(params.message)
+  ) {
     return {
       reply: COMPUTER_UNAVAILABLE_RESPONSE,
       spokenReply: COMPUTER_UNAVAILABLE_RESPONSE,
@@ -212,7 +218,37 @@ ${computerTaskInstruction}`;
     ? `\n\nATTACHED SCANNED DOCUMENT (${params.documentContext.filename} | ${params.documentContext.mimeType}${params.documentContext.truncated ? " | TRUNCATED" : ""}):\n---\n${params.documentContext.content}\n---\nAnalyze this document truthfully based only on its actual extracted content.`
     : "";
 
-  const useFastModel = !params.documentContext && !isComplexPrompt(params.message);
+  const webSection = params.webContext
+    ? `\n\nCLOUD WEB BROWSER RESULT (VERCEL SERVERLESS — MODE: ${params.webContext.mode} | TARGET: ${params.webContext.queryOrUrl}):\n${
+        params.webContext.note ? `Note: ${params.webContext.note}\n` : ""
+      }${
+        params.webContext.page
+          ? `URL: ${params.webContext.page.finalUrl} (HTTP ${params.webContext.page.status})\nTitle: ${params.webContext.page.title}\nDescription: ${params.webContext.page.description}\nContent:\n${params.webContext.page.text.slice(0, 10_000)}\n${
+              params.webContext.page.links.length > 0
+                ? `Top Links:\n${params.webContext.page.links
+                    .slice(0, 8)
+                    .map((l) => `- ${l.text}: ${l.href}`)
+                    .join("\n")}\n`
+                : ""
+            }`
+          : ""
+      }${
+        params.webContext.searchSummary
+          ? `Live Web Search Summary:\n${params.webContext.searchSummary}\n`
+          : ""
+      }${
+        params.webContext.sources.length > 0
+          ? `Sources:\n${params.webContext.sources
+              .map((s) => `- ${s.title}: ${s.uri}`)
+              .join("\n")}\n`
+          : ""
+      }Use ONLY these observed cloud web results (and cite source URLs clearly). Never claim you opened a local browser window on the user's PC.`
+    : "";
+
+  const useFastModel =
+    !params.documentContext &&
+    !params.webContext &&
+    !isComplexPrompt(params.message);
   const runner = params.taskRunner || routeStructuredTask;
 
   const result = await runner({
@@ -222,7 +258,8 @@ ${computerTaskInstruction}`;
       calendarContext +
       commsContext +
       studioSection +
-      documentSection,
+      documentSection +
+      webSection,
     systemInstruction,
     history: params.history,
     groqSchema: GROQ_CHAT_SCHEMA,
