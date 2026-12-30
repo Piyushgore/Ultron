@@ -19,6 +19,9 @@ if [ -f "${CFG_FILE}" ]; then
     echo -n "Authenticated /admin/status: "
     curl -fsS -H "Authorization: Bearer ${ADMIN_TOKEN}" http://127.0.0.1:3478/admin/status 2>/dev/null || echo "FAILED"
     echo ""
+    echo -n "Tailnet UDP Media Check (/admin/tailnet-check): "
+    curl -fsS -H "Authorization: Bearer ${ADMIN_TOKEN}" http://127.0.0.1:3478/admin/tailnet-check 2>/dev/null || echo "FAILED"
+    echo ""
   fi
 fi
 

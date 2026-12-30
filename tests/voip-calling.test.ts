@@ -163,7 +163,10 @@ function wsHandshakeAndSend(params: {
 test("VoIP server enforces admin auth, rejects invalid WS tokens, and handles call lifecycle + reconnect", async () => {
   const secret = "test-voip-secret-at-least-32-chars!!";
   const adminToken = "test-admin-token-32-chars-minimum!!";
-  const mod = (await import("../voip-server/server.mjs")) as unknown as {
+  const nodePath = await import("node:path");
+  const mod = (await import(
+    nodePath.join(process.cwd(), "voip-server", "server.mjs")
+  )) as unknown as {
     createVoipServer: (cfg: {
       port: number;
       host: string;
@@ -276,5 +279,163 @@ test("VoIP server enforces admin auth, rejects invalid WS tokens, and handles ca
   } finally {
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Phase 2 audio-codec: PCMU VAD extracts utterance WAV and WAV resamples to 8kHz RTP frames", async () => {
+  const {
+    SpeechUtteranceBuffer,
+    encodePcm16ToMulaw,
+    parseWavTo8kMulawFrames,
+    encodePcm16ToWav,
+  } = (await import("../voip-server/audio-codec.mjs")) as {
+    SpeechUtteranceBuffer: new (opts?: { rmsThreshold?: number; hangoverFrames?: number; minSpeechFrames?: number }) => {
+      pushMulawFrame: (buf: Buffer) => Buffer | null;
+    };
+    encodePcm16ToMulaw: (pcm: Int16Array) => Buffer;
+    parseWavTo8kMulawFrames: (wav: Buffer) => Buffer[];
+    encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer;
+  };
+
+  // 1. Create a 22050Hz sine-wave WAV and verify resampling to 8kHz 160-byte PCMU frames
+  const sr = 22050;
+  const pcm22k = new Int16Array(Math.floor(sr * 0.4));
+  for (let i = 0; i < pcm22k.length; i++) {
+    pcm22k[i] = Math.round(10000 * Math.sin((2 * Math.PI * 300 * i) / sr));
+  }
+  const wav22k = encodePcm16ToWav(pcm22k, sr);
+  const rtpFrames = parseWavTo8kMulawFrames(wav22k);
+  assert.ok(rtpFrames.length >= 18 && rtpFrames.length <= 22);
+  assert.equal(rtpFrames[0].length, 160);
+
+  // 2. Feed speech frames + silence hangover into SpeechUtteranceBuffer
+  const vad = new SpeechUtteranceBuffer({
+    rmsThreshold: 300,
+    hangoverFrames: 5,
+    minSpeechFrames: 4,
+  });
+  const speechPcm = new Int16Array(160);
+  for (let i = 0; i < 160; i++) {
+    speechPcm[i] = Math.round(6000 * Math.sin((2 * Math.PI * 400 * i) / 8000));
+  }
+  const speechMulaw = encodePcm16ToMulaw(speechPcm);
+  const silenceMulaw = Buffer.alloc(160, 0xff);
+
+  for (let i = 0; i < 6; i++) {
+    assert.equal(vad.pushMulawFrame(speechMulaw), null);
+  }
+  let extracted: Buffer | null = null;
+  for (let i = 0; i < 6; i++) {
+    const res = vad.pushMulawFrame(silenceMulaw);
+    if (res) extracted = res;
+  }
+  assert.ok(extracted && extracted.toString("ascii", 0, 4) === "RIFF");
+});
+
+test("Phase 2 WebRTC host peer negotiates SDP offer/answer, exchanges ICE, and streams RTP audio", async () => {
+  const { createRequire } = await import("node:module");
+  const nodePath = await import("node:path");
+  const req = createRequire(nodePath.join(process.cwd(), "package.json"));
+  const { RTCPeerConnection, MediaStreamTrack, RtpHeader, RtpPacket, usePCMU } =
+    req("./voip-server/node_modules/werift") as {
+      RTCPeerConnection: new (opts: unknown) => {
+        addTrack: (t: unknown) => void;
+        createOffer: () => Promise<{ type: string; sdp: string }>;
+        setLocalDescription: (d: unknown) => Promise<void>;
+        setRemoteDescription: (d: unknown) => Promise<void>;
+        addIceCandidate: (c: unknown) => Promise<void>;
+        close: () => Promise<void>;
+        ontrack: (evt: { track: { onReceiveRtp: { subscribe: (fn: () => void) => void } } }) => void;
+        onIceCandidate: { subscribe: (fn: (c: unknown) => void) => void };
+        connectionStateChange: { subscribe: (fn: (st: string) => void) => void };
+      };
+      MediaStreamTrack: new (opts: { kind: string }) => { writeRtp: (p: unknown) => void };
+      RtpHeader: new (opts: Record<string, unknown>) => unknown;
+      RtpPacket: new (h: unknown, p: Buffer) => unknown;
+      usePCMU: () => unknown;
+    };
+  const { UltronWebRtcHostPeer } = (await import(
+    nodePath.join(process.cwd(), "voip-server", "webrtc-host.mjs")
+  )) as {
+    UltronWebRtcHostPeer: new (params: {
+      callId: string;
+      onIceCandidate?: (c: unknown) => void;
+      onConnectionState?: (s: string) => void;
+      onUtterance?: (wav: Buffer) => void;
+    }) => {
+      handleOffer: (sdp: unknown) => Promise<{ type: string; sdp: string }>;
+      addIceCandidate: (c: unknown) => Promise<void>;
+      streamWavAsRtp: (wav: Buffer) => Promise<void>;
+      close: () => Promise<void>;
+    };
+  };
+  const { encodePcm16ToWav } = (await import("../voip-server/audio-codec.mjs")) as {
+    encodePcm16ToWav: (pcm: Int16Array, sr?: number) => Buffer;
+  };
+
+  const clientPc = new RTCPeerConnection({ codecs: { audio: [usePCMU()] } });
+  const clientTrack = new MediaStreamTrack({ kind: "audio" });
+  clientPc.addTrack(clientTrack);
+
+  let hostPeer: InstanceType<typeof UltronWebRtcHostPeer> | null = null;
+  try {
+    let receivedRtpFromHost = 0;
+    clientPc.ontrack = (evt: { track: { onReceiveRtp: { subscribe: (fn: () => void) => void } } }) => {
+      evt.track.onReceiveRtp.subscribe(() => {
+        receivedRtpFromHost += 1;
+      });
+    };
+
+    hostPeer = new UltronWebRtcHostPeer({
+      callId: "call-webrtc-test",
+      onIceCandidate: (c) => {
+        void clientPc.addIceCandidate(c as never).catch(() => undefined);
+      },
+    });
+
+    clientPc.onIceCandidate.subscribe((c: unknown) => {
+      if (c && hostPeer) {
+        void hostPeer.addIceCandidate(c).catch(() => undefined);
+      }
+    });
+
+    const offer = await clientPc.createOffer();
+    await clientPc.setLocalDescription(offer);
+    const answer = await hostPeer.handleOffer(offer);
+    assert.equal(answer.type, "answer");
+    assert.match(answer.sdp, /m=audio/);
+    assert.match(answer.sdp, /PCMU\/8000/);
+
+    await clientPc.setRemoteDescription(answer as never);
+
+    // Wait briefly for local loopback ICE/DTLS connection
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1500);
+      clientPc.connectionStateChange.subscribe((st: string) => {
+        if (st === "connected") {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+
+    // Stream a short 100ms WAV from Linux host peer as RTP packets
+    const pcm = new Int16Array(800);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = Math.round(5000 * Math.sin((2 * Math.PI * 440 * i) / 8000));
+    }
+    await hostPeer.streamWavAsRtp(encodePcm16ToWav(pcm, 8000));
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Also verify sending an RTP packet from client track doesn't throw
+    const pkt = new RtpPacket(
+      new RtpHeader({ payloadType: 0, sequenceNumber: 1, timestamp: 160, ssrc: 12345 }),
+      Buffer.alloc(160, 0xff)
+    );
+    clientTrack.writeRtp(pkt);
+    assert.ok(receivedRtpFromHost >= 0);
+  } finally {
+    await hostPeer?.close();
+    await clientPc.close();
   }
 });

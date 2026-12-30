@@ -35,48 +35,41 @@ export function VoipCallPanel() {
     speakerEnabled: true,
     lastError: null,
     reconnectAttempts: 0,
+    lastTranscript: null,
   });
 
-  const handleCallSpeechSubmit = useCallback(async (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    setCallTranscript((prev) => [...prev.slice(-12), { role: "user", text: trimmed }]);
-
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: trimmed,
-          history: [],
-          memories: [],
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        reply?: string;
-        spokenReply?: string;
-      };
-      const reply = data.spokenReply || data.reply || "I am listening, Sir.";
-      setCallTranscript((prev) => [...prev.slice(-12), { role: "assistant", text: reply }]);
-      if (snapRef.current.speakerEnabled) {
-        voiceRef.current.speakResponse(reply);
-      }
-    } catch {
-      setActionError("AI core request failed during active call.");
-    }
-  }, []);
-
+  const noopSubmit = useCallback(() => undefined, []);
   const voice = useVoiceEngine({
-    onSubmitTranscript: handleCallSpeechSubmit,
+    onSubmitTranscript: noopSubmit,
   });
-  const voiceRef = useRef(voice);
-  const snapRef = useRef(snap);
+
+  // Forward assistant voice preferences (never YouTube narration) when WS connects
   useEffect(() => {
-    voiceRef.current = voice;
-  }, [voice]);
+    if (snap.wsConnected) {
+      clientRef.current?.sendVoicePreferences({
+        ttsProviderPreference: voice.snapshot.settings.ttsProviderPreference,
+        kokoroVoiceId: voice.snapshot.settings.kokoroVoiceId,
+        piperCandidateId: voice.snapshot.settings.piperCandidateId,
+      });
+    }
+  }, [
+    snap.wsConnected,
+    voice.snapshot.settings.ttsProviderPreference,
+    voice.snapshot.settings.kokoroVoiceId,
+    voice.snapshot.settings.piperCandidateId,
+  ]);
+
+  // Append live WebRTC transcripts received from Linux host peer (no simultaneous SpeechRecognition!)
   useEffect(() => {
-    snapRef.current = snap;
-  }, [snap]);
+    const t = snap.lastTranscript;
+    if (!t || (!t.transcript && !t.reply)) return;
+    setCallTranscript((prev) => {
+      const next = [...prev];
+      if (t.transcript) next.push({ role: "user", text: t.transcript });
+      if (t.reply) next.push({ role: "assistant", text: t.reply });
+      return next.slice(-16);
+    });
+  }, [snap.lastTranscript]);
 
   const refreshServerStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -112,23 +105,7 @@ export function VoipCallPanel() {
     };
   }, [refreshServerStatus]);
 
-  // Keep live two-way voice loop synchronized with VoIP call state
-  useEffect(() => {
-    if (snap.callState === "connected" && !snap.micMuted) {
-      if (!voice.snapshot.continuousActive) {
-        void voice.startContinuousSession();
-      }
-    } else if (
-      snap.callState === "ended" ||
-      snap.callState === "failed" ||
-      snap.callState === "idle" ||
-      snap.micMuted
-    ) {
-      if (voice.snapshot.continuousActive) {
-        voice.endConversation();
-      }
-    }
-  }, [snap.callState, snap.micMuted, voice]);
+  // WebRTC handles two-way audio directly via RTP tracks without browser SpeechRecognition.
 
   const triggerTestIncomingRing = async () => {
     setActionError(null);

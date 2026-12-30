@@ -60,17 +60,28 @@ Android Chrome blocks microphone access (`getUserMedia`) and `wss://` connection
 
 ---
 
-## 4. Environment Variables for ULTRON App (`.env.local` / Vercel)
-Read `~/.ultron-voip/config.json` on your laptop (never commit it) and set:
+## 4. Environment Variables & Config (`~/.ultron-voip/config.json`)
+Read `~/.ultron-voip/config.json` on your laptop (never commit it), add `"appUrl"` pointing to your ULTRON backend (e.g. `"https://your-ultron-app.vercel.app"` or `"http://127.0.0.1:3000"`), and set these on `.env.local` / Vercel:
 - `ULTRON_VOIP_HTTP_URL=https://<your-tailnet-host>.ts.net`
 - `ULTRON_VOIP_WS_URL=wss://<your-tailnet-host>.ts.net/ws`
 - `ULTRON_VOIP_SECRET=<voipSecret from ~/.ultron-voip/config.json>`
 - `ULTRON_VOIP_ADMIN_TOKEN=<adminToken from ~/.ultron-voip/config.json>`
 
+### Tailscale Serve vs. Tailnet UDP Media (Important)
+- **Signaling (`https://` / `wss://`):** Proxied by `tailscale serve --bg 3478`.
+- **Audio Media (WebRTC RTP/UDP):** Flows directly between Android and Linux over Tailscale's `100.64.0.0/10` (`tailscale0`) UDP mesh (or Tailscale DERP if direct UDP is NAT-blocked). Tailscale Serve does **not** carry UDP media.
+- **Fallback Behavior:** If a restrictive firewall/NAT blocks both direct UDP and DERP relay traversal, `RTCPeerConnection` transitions to `failed` with `"WebRTC ICE/DTLS media connection failed (UDP may be blocked)"` instead of faking audio or using paid TURN servers. Run `./voip-server/scripts/diagnose.sh` to verify `/admin/tailnet-check` reports `udpBindOk: true` and a `100.x` IP.
+
 ---
 
-## 5. Android Calling Usage
-1. Ensure Tailscale is active on both Linux Mint and Android.
-2. Open ULTRON in Chrome on Android and navigate to **`/call`** (`VoIP Call`).
-3. Allow Microphone permission when prompted.
-4. Tap **Call ULTRON** to start a live two-way audio call, or tap **Ring This Device (ULTRON → Android)** to test incoming call **Answer / Reject** controls.
+## 5. Real-Device Android-to-Linux Testing Procedure
+1. **Install & Start Linux VoIP Server:** Run `./voip-server/scripts/install.sh` (and `sudo loginctl enable-linger "$USER"`).
+2. **Verify Tailnet Signaling & UDP:** Run `./voip-server/scripts/diagnose.sh` and confirm both `/admin/status` and `/admin/tailnet-check` succeed with a `100.x` IP, and `tailscale serve status` shows `https://<host>.ts.net`.
+3. **Connect Android:** Enable Tailscale VPN on your Android phone, open ULTRON in Chrome, and navigate to **`/call`**.
+4. **Test Outbound Call (Android → Linux):** Tap **Call ULTRON**, allow Microphone access, speak a sentence, pause ~1s, and verify:
+   - Call state transitions `connecting` → `connected`.
+   - Your spoken transcript and ULTRON's reply appear in **Live Call Transcript**.
+   - ULTRON's voice plays back through Android's speaker over WebRTC RTP.
+   - Speak a second follow-up turn without tapping any button (continuous turn-taking).
+5. **Test Incoming Call (ULTRON → Android):** Hang up, tap **Ring This Device (ULTRON → Android)**, verify `ringing` banner appears, and test **Answer** and **Reject**.
+6. **Test Controls & Reconnect:** Toggle **Mic Muted** / **Speaker Off**, and briefly toggle Android Wi-Fi/5G to confirm `reconnecting` → `connected` recovery.

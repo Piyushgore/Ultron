@@ -10,6 +10,7 @@ export interface VoipClientSnapshot {
   speakerEnabled: boolean;
   lastError: string | null;
   reconnectAttempts: number;
+  lastTranscript: { callId: string; transcript: string; reply: string } | null;
 }
 
 export class UltronVoipClient {
@@ -29,6 +30,7 @@ export class UltronVoipClient {
     speakerEnabled: true,
     lastError: null,
     reconnectAttempts: 0,
+    lastTranscript: null,
   };
 
   subscribe(fn: (snap: VoipClientSnapshot) => void): () => void {
@@ -257,6 +259,17 @@ export class UltronVoipClient {
       return;
     }
 
+    if (msg.type === "call.transcript") {
+      this.emit({
+        lastTranscript: {
+          callId: String(msg.callId || ""),
+          transcript: String(msg.transcript || ""),
+          reply: String(msg.reply || ""),
+        },
+      });
+      return;
+    }
+
     if (msg.type === "webrtc.offer" && msg.sdp) {
       void (async () => {
         const pc = await this.ensureAudioPeerConnection(iceServers);
@@ -289,6 +302,16 @@ export class UltronVoipClient {
     }
   }
 
+  sendVoicePreferences(prefs: {
+    ttsProviderPreference?: string;
+    kokoroVoiceId?: string | null;
+    piperCandidateId?: string | null;
+  }): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "call.voice_prefs", prefs }));
+    }
+  }
+
   async startCallToUltron(): Promise<void> {
     this.emit({ callState: "connecting", lastError: null });
     const ok = await this.connect();
@@ -300,10 +323,13 @@ export class UltronVoipClient {
       return;
     }
     try {
-      await this.ensureAudioPeerConnection([
+      const pc = await this.ensureAudioPeerConnection([
         { urls: "stun:stun.l.google.com:19302" },
       ]);
       this.ws.send(JSON.stringify({ type: "call.initiate" }));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      this.ws.send(JSON.stringify({ type: "webrtc.offer", sdp: offer }));
     } catch (err) {
       this.emit({
         callState: "failed",
@@ -321,10 +347,13 @@ export class UltronVoipClient {
     if (!callId || !this.ws) return;
     this.emit({ callState: "connecting", lastError: null });
     try {
-      await this.ensureAudioPeerConnection([
+      const pc = await this.ensureAudioPeerConnection([
         { urls: "stun:stun.l.google.com:19302" },
       ]);
       this.ws.send(JSON.stringify({ type: "call.answer", callId }));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      this.ws.send(JSON.stringify({ type: "webrtc.offer", sdp: offer }));
     } catch (err) {
       this.emit({
         callState: "failed",

@@ -4,11 +4,14 @@
  * Zero external npm dependencies; designed for low RAM/CPU on Intel i3-6006U.
  */
 import crypto from "node:crypto";
+import dgram from "node:dgram";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { VoipCallManager, verifyBearerAdminToken, verifyVoipToken } from "./auth.mjs";
+import { synthesizeAssistantSpeechLocalWav } from "./local-tts.mjs";
+import { UltronWebRtcHostPeer } from "./webrtc-host.mjs";
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".ultron-voip", "config.json");
 
@@ -22,7 +25,42 @@ function loadConfig() {
   const host = String(process.env.ULTRON_VOIP_HOST || fileCfg.host || "127.0.0.1");
   const voipSecret = String(process.env.ULTRON_VOIP_SECRET || fileCfg.voipSecret || "");
   const adminToken = String(process.env.ULTRON_VOIP_ADMIN_TOKEN || fileCfg.adminToken || "");
-  return { port, host, voipSecret, adminToken, cfgPath };
+  const appUrl = String(process.env.ULTRON_APP_URL || fileCfg.appUrl || "").replace(/\/+$/, "");
+  return { port, host, voipSecret, adminToken, appUrl, cfgPath };
+}
+
+function getTailnetUdpDiagnostics() {
+  const ifaces = os.networkInterfaces();
+  const tailnetIps = [];
+  for (const [name, addrs] of Object.entries(ifaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === "IPv4" && !addr.internal && addr.address.startsWith("100.")) {
+        tailnetIps.push({ iface: name, ip: addr.address });
+      }
+    }
+  }
+  return new Promise((resolve) => {
+    const udp = dgram.createSocket("udp4");
+    udp.once("error", (err) => {
+      try {
+        udp.close();
+      } catch {
+        // ignore
+      }
+      resolve({ tailnetIps, udpBindOk: false, error: err.message });
+    });
+    udp.bind(0, tailnetIps[0]?.ip || "0.0.0.0", () => {
+      const address = udp.address();
+      udp.close(() => {
+        resolve({
+          tailnetIps,
+          udpBindOk: true,
+          boundPort: typeof address === "object" ? address.port : null,
+        });
+      });
+    });
+  });
 }
 
 function sendJson(res, status, payload) {
@@ -129,6 +167,71 @@ export function createVoipServer(configOverride = null) {
   const consumedJtis = new Set();
   const peers = new Map(); // clientId -> { socket, role, sub }
   let reconnectGraceTimer = null;
+  let activeHostPeer = null;
+  let callHistory = [];
+  let assistantVoicePrefs = {
+    ttsProviderPreference: "auto",
+    kokoroVoiceId: "am_michael",
+    piperCandidateId: null,
+  };
+
+  async function closeHostPeer() {
+    if (activeHostPeer) {
+      const p = activeHostPeer;
+      activeHostPeer = null;
+      await p.close();
+    }
+  }
+
+  async function handleIncomingUtterance(wavBuf, callId) {
+    if (!cfg.appUrl) return;
+    try {
+      const resp = await fetch(`${cfg.appUrl}/api/voip/turn`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.adminToken}`,
+        },
+        body: JSON.stringify({
+          audioBase64: wavBuf.toString("base64"),
+          mimeType: "audio/wav",
+          history: callHistory.slice(-10),
+          ...assistantVoicePrefs,
+        }),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data.transcript) return;
+
+      callHistory.push({ role: "user", content: data.transcript });
+      if (data.reply) {
+        callHistory.push({ role: "assistant", content: data.reply });
+      }
+      broadcast({
+        type: "call.transcript",
+        callId,
+        transcript: data.transcript,
+        reply: data.reply,
+      });
+
+      let wavOut = null;
+      if (data.audioBase64) {
+        wavOut = Buffer.from(data.audioBase64, "base64");
+      } else if (data.spokenReply) {
+        const localTts = await synthesizeAssistantSpeechLocalWav(
+          data.spokenReply,
+          assistantVoicePrefs
+        );
+        wavOut = localTts?.wav || null;
+      }
+
+      if (wavOut && activeHostPeer && !activeHostPeer.closed) {
+        await activeHostPeer.streamWavAsRtp(wavOut);
+      }
+    } catch {
+      // keep call alive on transient AI/TTS error
+    }
+  }
 
   function broadcast(payload, excludeClientId = null) {
     const frame = encodeWsTextFrame(JSON.stringify(payload));
@@ -169,8 +272,20 @@ export function createVoipServer(configOverride = null) {
         online: true,
         connectedClients: peers.size,
         activeCall: callManager.activeCall,
+        webrtcHostActive: Boolean(activeHostPeer && !activeHostPeer.closed),
         memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
         uptimeSec: Math.round(process.uptime()),
+      });
+    }
+
+    if (req.method === "GET" && reqUrl.pathname === "/admin/tailnet-check") {
+      const diag = await getTailnetUdpDiagnostics();
+      return sendJson(res, 200, {
+        ...diag,
+        note:
+          diag.tailnetIps.length > 0
+            ? "Tailnet 100.x interface found; UDP media binding verified."
+            : "No Tailscale 100.x interface detected. Tailscale Serve only proxies HTTPS/WSS signaling, not WebRTC UDP media.",
       });
     }
 
@@ -318,12 +433,24 @@ export function createVoipServer(configOverride = null) {
         if (msg.type === "call.reject" && msg.callId) {
           const res = callManager.transition(msg.callId, "ended", "Rejected by user");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
+          void closeHostPeer();
+          callHistory = [];
           continue;
         }
 
         if (msg.type === "call.hangup" && msg.callId) {
           const res = callManager.transition(msg.callId, "ended", "Ended by participant");
           if (res.ok) broadcast({ type: "call.state", call: res.call });
+          void closeHostPeer();
+          callHistory = [];
+          continue;
+        }
+
+        if (msg.type === "call.voice_prefs" && msg.prefs) {
+          assistantVoicePrefs = {
+            ...assistantVoicePrefs,
+            ...msg.prefs,
+          };
           continue;
         }
 
@@ -332,6 +459,48 @@ export function createVoipServer(configOverride = null) {
             const res = callManager.transition(msg.callId, "connected", "Reconnected");
             if (res.ok) broadcast({ type: "call.state", call: res.call });
           }
+          continue;
+        }
+
+        const hasExternalHost = Array.from(peers.values()).some(
+          (p) => p.role === "ultron_host"
+        );
+
+        if (msg.type === "webrtc.offer" && msg.sdp && !hasExternalHost) {
+          const callId = callManager.activeCall?.callId || "call-direct";
+          void (async () => {
+            await closeHostPeer();
+            const hostPeer = new UltronWebRtcHostPeer({
+              callId,
+              onIceCandidate: (candidate) => {
+                sendToPeer(socket, { type: "webrtc.ice", candidate });
+              },
+              onConnectionState: (state) => {
+                if (state === "failed" && callManager.activeCall?.callId === callId) {
+                  const res = callManager.transition(
+                    callId,
+                    "failed",
+                    "WebRTC ICE/DTLS media connection failed (UDP may be blocked)"
+                  );
+                  if (res.ok) broadcast({ type: "call.state", call: res.call });
+                }
+              },
+              onUtterance: (wavBuf) => handleIncomingUtterance(wavBuf, callId),
+            });
+            activeHostPeer = hostPeer;
+            const answer = await hostPeer.handleOffer(msg.sdp);
+            sendToPeer(socket, { type: "webrtc.answer", sdp: answer });
+          })().catch((err) => {
+            sendToPeer(socket, {
+              type: "call.error",
+              error: err instanceof Error ? err.message : "WebRTC host offer failed",
+            });
+          });
+          continue;
+        }
+
+        if (msg.type === "webrtc.ice" && msg.candidate && activeHostPeer && !hasExternalHost) {
+          void activeHostPeer.addIceCandidate(msg.candidate).catch(() => undefined);
           continue;
         }
 
@@ -386,6 +555,7 @@ export function createVoipServer(configOverride = null) {
       clearTimeout(reconnectGraceTimer);
       reconnectGraceTimer = null;
     }
+    void closeHostPeer();
     for (const peer of peers.values()) {
       if (!peer.socket.destroyed) {
         peer.socket.destroy();
