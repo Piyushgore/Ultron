@@ -25,6 +25,7 @@ import {
   PushToTalkComposerControls,
   VoiceStatusBar,
 } from "@/components/VoiceControls";
+import { shouldSpeakForTurn } from "@/lib/client/voice/speech-gate";
 import {
   type BootReadinessReport,
   createCheckingBootReport,
@@ -144,10 +145,12 @@ export default function HomePage() {
     }
   }, [muted]);
 
-  const sendMessageRef = useRef<(rawText: string) => Promise<void>>(async () => undefined);
+  const sendMessageRef = useRef<
+    (rawText: string, options?: { viaVoice?: boolean }) => Promise<void>
+  >(async () => undefined);
 
   const voice = useVoiceEngine({
-    onSubmitTranscript: (text) => sendMessageRef.current(text),
+    onSubmitTranscript: (text) => sendMessageRef.current(text, { viaVoice: true }),
   });
   const isSpeaking = voice.snapshot.state === "SPEAKING";
 
@@ -349,7 +352,7 @@ export default function HomePage() {
   }, []);
 
   const sendMessage = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, options?: { viaVoice?: boolean }) => {
       const doc = attachedDoc;
       const trimmed =
         rawText.trim() ||
@@ -451,7 +454,14 @@ export default function HomePage() {
 
         setMessages((prev) => [...prev, assistantMsg]);
 
-        if (!mutedRef.current && spokenText) {
+        const allowSpeak = shouldSpeakForTurn({
+          viaVoice: Boolean(options?.viaVoice),
+          continuousActive: voice.snapshot.continuousActive,
+          userText: trimmed,
+          muted: mutedRef.current,
+        });
+
+        if (allowSpeak && spokenText) {
           voice.speakResponse(spokenText);
         } else if (voice.snapshot.continuousActive) {
           voice.speakResponse("");
