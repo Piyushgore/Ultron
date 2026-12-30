@@ -78,6 +78,7 @@ export class UltronVoipClient {
       });
       const data = (await tokenRes.json().catch(() => ({}))) as {
         token?: string;
+        turnToken?: string;
         wsUrl?: string;
         iceServers?: RTCIceServer[];
         error?: string;
@@ -107,6 +108,14 @@ export class UltronVoipClient {
             lastError: null,
             reconnectAttempts: 0,
           });
+          if (data.turnToken) {
+            ws.send(
+              JSON.stringify({
+                type: "call.session_auth",
+                turnToken: data.turnToken,
+              })
+            );
+          }
           if (wasReconnecting && this.snapshot.activeCall) {
             ws.send(
               JSON.stringify({
@@ -322,6 +331,17 @@ export class UltronVoipClient {
           reply: String(msg.reply || ""),
         },
       });
+      return;
+    }
+
+    if (msg.type === "call.auth_error") {
+      this.emit({
+        callState: "failed",
+        lastError:
+          String(msg.error || "").trim() ||
+          "ULTRON Core authentication failed. Unlock ULTRON and reconnect.",
+      });
+      this.cleanupMedia();
       return;
     }
 

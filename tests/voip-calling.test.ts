@@ -6,7 +6,9 @@ import { resolveRemoteAudioStream } from "../lib/client/voip/call-client";
 import {
   getVoipConfig,
   issueVoipCallToken,
+  issueVoipTurnSessionToken,
   verifyVoipCallToken,
+  verifyVoipTurnAuthRequest,
 } from "../lib/server/voip/tokens";
 
 test("VoIP short-lived token issuance, expiry, tamper, and replay protection", () => {
@@ -687,5 +689,130 @@ test("Regression: ICE candidate normalization, pre-offer buffering, connecting s
     assert.equal(resolveRemoteAudioStream([existing], fakeTrack), existing);
   } finally {
     (globalThis as Record<string, unknown>).MediaStream = origMediaStream;
+  }
+});
+
+test("VoIP /api/voip/turn dual-factor auth enforces host token, Core lock, session expiry, and user authorization", () => {
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    ULTRON_VOIP_WS_URL: process.env.ULTRON_VOIP_WS_URL,
+    ULTRON_VOIP_SECRET: process.env.ULTRON_VOIP_SECRET,
+    ULTRON_VOIP_ADMIN_TOKEN: process.env.ULTRON_VOIP_ADMIN_TOKEN,
+    ULTRON_ACCESS_PASSCODE: process.env.ULTRON_ACCESS_PASSCODE,
+  };
+
+  try {
+    const voipSecret = "voip-turn-test-secret-32-chars-ok!!";
+    const adminToken = "voip-turn-admin-token-32-chars-ok!!";
+    const sessionSecret = "core-session-secret-32-chars-ok!!";
+    process.env.ULTRON_VOIP_WS_URL = "wss://mint.tail1234.ts.net/ws";
+    process.env.ULTRON_VOIP_SECRET = voipSecret;
+    process.env.ULTRON_VOIP_ADMIN_TOKEN = adminToken;
+
+    const nowMs = 1_750_000_000_000;
+    const { turnToken } = issueVoipTurnSessionToken({
+      voipSecret,
+      sessionSecret,
+      subject: "boss",
+      ttlSeconds: 300,
+      nowMs,
+    });
+
+    // 1. Valid host bearer + valid boss turnToken succeeds
+    const okRes = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "X-Ultron-Voip-Session": turnToken,
+        },
+      }),
+      { nowMs: nowMs + 10_000, sessionSecret, passcodeConfigured: true, nodeEnv: "production" }
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.sub, "boss");
+
+    // 2. Missing or invalid host authentication is rejected
+    const badHost = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer wrong-admin-token",
+          "X-Ultron-Voip-Session": turnToken,
+        },
+      }),
+      { nowMs: nowMs + 10_000, sessionSecret, passcodeConfigured: true, nodeEnv: "production" }
+    );
+    assert.equal(badHost.ok, false);
+    assert.equal(badHost.status, 401);
+    assert.equal(badHost.code, "INVALID_VOIP_HOST_TOKEN");
+
+    // 3. Locked Core (unconfigured passcode in production) & missing session token are rejected
+    const lockedCore = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "X-Ultron-Voip-Session": turnToken,
+        },
+      }),
+      { nowMs: nowMs + 10_000, sessionSecret, passcodeConfigured: false, nodeEnv: "production" }
+    );
+    assert.equal(lockedCore.ok, false);
+    assert.equal(lockedCore.status, 401);
+    assert.equal(lockedCore.code, "PASSCODE_UNCONFIGURED");
+
+    const missingSession = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }),
+      { nowMs: nowMs + 10_000, sessionSecret, passcodeConfigured: true, nodeEnv: "production" }
+    );
+    assert.equal(missingSession.ok, false);
+    assert.equal(missingSession.status, 401);
+    assert.equal(missingSession.code, "LOCKED");
+
+    // 4. Expired user session is rejected
+    const expiredSession = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "X-Ultron-Voip-Session": turnToken,
+        },
+      }),
+      { nowMs: nowMs + 600_000, sessionSecret, passcodeConfigured: true, nodeEnv: "production" }
+    );
+    assert.equal(expiredSession.ok, false);
+    assert.equal(expiredSession.status, 401);
+    assert.equal(expiredSession.code, "VOIP_SESSION_EXPIRED");
+
+    // 5. Unauthorized user cannot access Core
+    const { turnToken: otherUserToken } = issueVoipTurnSessionToken({
+      voipSecret,
+      sessionSecret,
+      subject: "other-user",
+      ttlSeconds: 300,
+      nowMs,
+    });
+    const unauthUser = verifyVoipTurnAuthRequest(
+      new Request("https://ultron.example.com/api/voip/turn", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "X-Ultron-Voip-Session": otherUserToken,
+        },
+      }),
+      { nowMs: nowMs + 10_000, sessionSecret, passcodeConfigured: true, nodeEnv: "production" }
+    );
+    assert.equal(unauthUser.ok, false);
+    assert.equal(unauthUser.status, 403);
+    assert.equal(unauthUser.code, "UNAUTHORIZED_USER");
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else (process.env as Record<string, string | undefined>)[k] = v;
+    }
   }
 });

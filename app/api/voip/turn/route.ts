@@ -1,28 +1,22 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { callGeminiAudioTranscription } from "@/lib/server/ai/gemini-provider";
 import { generateUltronChatReply } from "@/lib/server/gemini";
 import { readMemoriesFromFile } from "@/lib/server/memory-file";
 import { synthesizeLocalKokoroWav } from "@/lib/server/tts/local-kokoro";
 import { synthesizeLocalPiperWav } from "@/lib/server/tts/local-piper";
-import { getVoipConfig } from "@/lib/server/voip/tokens";
-
-function verifyVoipAdminAuth(request: Request, expectedToken: string): boolean {
-  const authHeader = request.headers.get("authorization") || "";
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match || !expectedToken) return false;
-  const incoming = Buffer.from(match[1].trim(), "utf8");
-  const expected = Buffer.from(expectedToken.trim(), "utf8");
-  if (incoming.length !== expected.length || incoming.length === 0) {
-    return false;
-  }
-  return crypto.timingSafeEqual(incoming, expected);
-}
+import { verifyVoipTurnAuthRequest } from "@/lib/server/voip/tokens";
 
 export async function POST(request: Request) {
-  const cfg = getVoipConfig();
-  if (!cfg.turnConfigured || !verifyVoipAdminAuth(request, cfg.adminToken)) {
-    return NextResponse.json({ error: "Unauthorized VoIP turn request." }, { status: 401 });
+  const auth = verifyVoipTurnAuthRequest(request);
+  if (!auth.ok) {
+    console.warn("[voip-turn-auth-rejected]", {
+      status: auth.status,
+      code: auth.code,
+    });
+    return NextResponse.json(
+      { error: auth.error, code: auth.code },
+      { status: auth.status }
+    );
   }
 
   try {

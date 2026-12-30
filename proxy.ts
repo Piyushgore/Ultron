@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getAccessPasscodeConfig } from "@/lib/env";
 import { ULTRON_AUTH_COOKIE, verifySignedAuthToken } from "@/lib/server/auth";
 import { verifyAgentProxyHeaders } from "@/lib/server/computer/agent-auth";
+import { verifyVoipTurnAuthRequest } from "@/lib/server/voip/tokens";
 
 const PUBLIC_API_PREFIXES = [
   "/api/health",
@@ -33,6 +34,18 @@ export function proxy(request: NextRequest) {
 
   // Cloud production worker endpoints authenticate via GitHub OIDC JWT inside each route handler
   if (pathname.startsWith("/api/youtube-studio/worker/")) {
+    return NextResponse.next();
+  }
+
+  // Linux VoIP host turn endpoint authenticates via dual-factor host bearer + signed Core user session proof
+  if (pathname === "/api/voip/turn") {
+    const check = verifyVoipTurnAuthRequest(request);
+    if (!check.ok) {
+      return NextResponse.json(
+        { error: check.error, code: check.code },
+        { status: check.status }
+      );
+    }
     return NextResponse.next();
   }
 

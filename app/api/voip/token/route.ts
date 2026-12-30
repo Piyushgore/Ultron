@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { isRequestAuthenticated } from "@/lib/server/auth";
-import { getVoipConfig, issueVoipCallToken } from "@/lib/server/voip/tokens";
+import {
+  getVoipConfig,
+  issueVoipCallToken,
+  issueVoipTurnSessionToken,
+} from "@/lib/server/voip/tokens";
 import type { VoipRole } from "@/lib/server/voip/types";
 
 export async function POST(request: Request) {
@@ -33,11 +37,18 @@ export async function POST(request: Request) {
     role,
     ttlSeconds: 120,
   });
+  const { turnToken, expiresAt: turnExpiresAt } = issueVoipTurnSessionToken({
+    voipSecret: cfg.secret,
+    subject: "boss",
+    ttlSeconds: 1800,
+  });
 
   return NextResponse.json(
     {
       token,
       expiresAt: payload.exp * 1000,
+      turnToken,
+      turnExpiresAt,
       wsUrl: cfg.wsUrl,
       iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
     },

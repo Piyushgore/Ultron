@@ -170,6 +170,7 @@ export function createVoipServer(configOverride = null) {
   let activeHostPeer = null;
   let activeHostOfferSeq = 0;
   let pendingIceQueue = [];
+  let activeTurnToken = "";
   let callHistory = [];
   let assistantVoicePrefs = {
     ttsProviderPreference: "auto",
@@ -199,6 +200,9 @@ export function createVoipServer(configOverride = null) {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${cfg.adminToken}`,
+          ...(activeTurnToken
+            ? { "X-Ultron-Voip-Session": activeTurnToken }
+            : {}),
         },
         body: JSON.stringify({
           audioBase64: wavBuf.toString("base64"),
@@ -210,11 +214,37 @@ export function createVoipServer(configOverride = null) {
       logVoip("turn.response", { callId, status: resp.status });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => "");
+        let errJson = {};
+        try {
+          errJson = errText ? JSON.parse(errText) : {};
+        } catch {
+          errJson = {};
+        }
         logVoip("turn.http_error", {
           callId,
           status: resp.status,
+          code: errJson.code || "HTTP_ERROR",
           detail: errText.slice(0, 200),
         });
+        if (resp.status === 401 || resp.status === 403) {
+          broadcast({
+            type: "call.auth_error",
+            callId,
+            code: errJson.code || "LOCKED",
+            error:
+              errJson.error ||
+              "ULTRON Core authentication failed. Unlock ULTRON and reconnect.",
+          });
+          if (callManager.activeCall?.callId === callId) {
+            const failRes = callManager.transition(
+              callId,
+              "failed",
+              errJson.error || "ULTRON Core authentication failed"
+            );
+            if (failRes.ok) broadcast({ type: "call.state", call: failRes.call });
+          }
+          void closeHostPeer();
+        }
         return;
       }
       const data = await resp.json();
@@ -487,6 +517,12 @@ export function createVoipServer(configOverride = null) {
             ...assistantVoicePrefs,
             ...msg.prefs,
           };
+          continue;
+        }
+
+        if (msg.type === "call.session_auth" && typeof msg.turnToken === "string") {
+          activeTurnToken = msg.turnToken.trim();
+          logVoip("call.session_auth_updated", { hasToken: Boolean(activeTurnToken) });
           continue;
         }
 
