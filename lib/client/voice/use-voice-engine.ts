@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { UltronVoiceEngine } from "./engine";
 import type { VoiceEngineSnapshot, VoiceSettings } from "./types";
 
@@ -141,20 +141,38 @@ export function useVoiceEngine(params: {
     []
   );
 
-  return {
-    snapshot,
-    startPushToTalk,
-    stopPushToTalk,
-    cancelPushToTalk,
-    setDraftTranscript,
-    submitPushToTalk,
-    startContinuousSession,
-    endConversation,
-    speakResponse,
-    notifyChatFailed,
-    stopSpeaking,
-    updateSettings,
-    auditionVoice,
-    refreshTtsProviders,
-  };
+  return useMemo(
+    () => ({
+      snapshot,
+      startPushToTalk,
+      stopPushToTalk,
+      cancelPushToTalk,
+      setDraftTranscript,
+      submitPushToTalk,
+      startContinuousSession,
+      endConversation,
+      speakResponse,
+      notifyChatFailed,
+      stopSpeaking,
+      updateSettings,
+      auditionVoice,
+      refreshTtsProviders,
+    }),
+    [
+      snapshot,
+      startPushToTalk,
+      stopPushToTalk,
+      cancelPushToTalk,
+      setDraftTranscript,
+      submitPushToTalk,
+      startContinuousSession,
+      endConversation,
+      speakResponse,
+      notifyChatFailed,
+      stopSpeaking,
+      updateSettings,
+      auditionVoice,
+      refreshTtsProviders,
+    ]
+  );
 }

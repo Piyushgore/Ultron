@@ -152,6 +152,16 @@ export default function HomePage() {
   const voice = useVoiceEngine({
     onSubmitTranscript: (text) => sendMessageRef.current(text, { viaVoice: true }),
   });
+  const {
+    updateSettings: updateVoiceSettings,
+    speakResponse: speakVoiceResponse,
+    stopSpeaking: stopVoiceSpeaking,
+    notifyChatFailed: notifyVoiceChatFailed,
+  } = voice;
+  const continuousActiveRef = useRef<boolean>(false);
+  useEffect(() => {
+    continuousActiveRef.current = voice.snapshot.continuousActive;
+  }, [voice.snapshot.continuousActive]);
   const isSpeaking = voice.snapshot.state === "SPEAKING";
 
   useEffect(() => {
@@ -361,7 +371,7 @@ export default function HomePage() {
         return;
       }
 
-      voice.stopSpeaking();
+      stopVoiceSpeaking();
       const priorMessages = messagesRef.current.filter(
         (m) => m.id !== "ultron-welcome"
       );
@@ -456,15 +466,15 @@ export default function HomePage() {
 
         const allowSpeak = shouldSpeakForTurn({
           viaVoice: Boolean(options?.viaVoice),
-          continuousActive: voice.snapshot.continuousActive,
+          continuousActive: continuousActiveRef.current,
           userText: trimmed,
           muted: mutedRef.current,
         });
 
         if (allowSpeak && spokenText) {
-          voice.speakResponse(spokenText);
-        } else if (voice.snapshot.continuousActive) {
-          voice.speakResponse("");
+          speakVoiceResponse(spokenText);
+        } else if (continuousActiveRef.current) {
+          speakVoiceResponse("");
         }
       } catch (err) {
         const errorText =
@@ -478,13 +488,13 @@ export default function HomePage() {
             timestamp: new Date().toISOString(),
           },
         ]);
-        voice.notifyChatFailed(errorText);
+        notifyVoiceChatFailed(errorText);
       } finally {
         isThinkingRef.current = false;
         setIsThinking(false);
       }
     },
-    [voice]
+    [attachedDoc, stopVoiceSpeaking, speakVoiceResponse, notifyVoiceChatFailed]
   );
 
   useEffect(() => {
@@ -492,15 +502,15 @@ export default function HomePage() {
   }, [sendMessage]);
 
   useEffect(() => {
-    voice.updateSettings({
+    updateVoiceSettings({
       lang: langMode === "auto" ? "en-IN" : langMode,
       speechEnabled: !muted,
     });
-  }, [langMode, muted, voice]);
+  }, [langMode, muted, updateVoiceSettings]);
 
   const handleMicToggle = () => {
     if (voice.snapshot.state === "SPEAKING") {
-      voice.stopSpeaking();
+      stopVoiceSpeaking();
     }
     if (voice.snapshot.state === "LISTENING" && !voice.snapshot.continuousActive) {
       voice.stopPushToTalk();
@@ -512,7 +522,7 @@ export default function HomePage() {
   const handleToggleMute = () => {
     const nextMuted = !muted;
     if (nextMuted) {
-      voice.stopSpeaking();
+      stopVoiceSpeaking();
     }
     voice.updateSettings({ speechEnabled: !nextMuted });
     setMuted(nextMuted);

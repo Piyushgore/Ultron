@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { UltronVoiceEngine } from "../lib/client/voice/engine";
 import { shouldSpeakForTurn } from "../lib/client/voice/speech-gate";
 
 test("shouldSpeakForTurn stays silent on normal typed messages", () => {
@@ -63,4 +64,34 @@ test("shouldSpeakForTurn speaks when user says talk or hey ultron, unless muted"
     }),
     false
   );
+});
+
+test("UltronVoiceEngine.updateSettings does not emit on identical settings", () => {
+  const engine = new UltronVoiceEngine({
+    onSubmitTranscript: () => undefined,
+    env: {
+      fetchFn: async () =>
+        ({
+          ok: false,
+          json: async () => ({}),
+        }) as Response,
+    },
+  });
+  let emissions = 0;
+  const unsub = engine.subscribe(() => {
+    emissions += 1;
+  });
+
+  // First identical update must not emit
+  engine.updateSettings({ lang: "en-IN", speechEnabled: true });
+  assert.equal(emissions, 0);
+
+  // Genuine change must emit once, and repeating it must not emit again
+  engine.updateSettings({ speechEnabled: false });
+  assert.equal(emissions, 1);
+  engine.updateSettings({ speechEnabled: false });
+  assert.equal(emissions, 1);
+
+  unsub();
+  engine.dispose();
 });

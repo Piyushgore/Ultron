@@ -369,18 +369,33 @@ export class UltronVoiceEngine {
   }
 
   updateSettings(patch: Partial<VoiceSettings>): void {
+    const prev = this.snapshot.settings;
     const next: VoiceSettings = {
-      ...this.snapshot.settings,
+      ...prev,
       ...patch,
       rate:
         patch.rate !== undefined
           ? Math.min(1.4, Math.max(0.6, patch.rate))
-          : this.snapshot.settings.rate,
+          : prev.rate,
       volume:
         patch.volume !== undefined
           ? Math.min(1, Math.max(0, patch.volume))
-          : this.snapshot.settings.volume,
+          : prev.volume,
     };
+    const unchanged =
+      next.voiceURI === prev.voiceURI &&
+      next.rate === prev.rate &&
+      next.volume === prev.volume &&
+      next.speechEnabled === prev.speechEnabled &&
+      next.interruptOnSpeech === prev.interruptOnSpeech &&
+      next.lang === prev.lang &&
+      next.ttsProviderPreference === prev.ttsProviderPreference &&
+      next.kokoroVoiceId === prev.kokoroVoiceId &&
+      next.piperCandidateId === prev.piperCandidateId &&
+      next.audioMastering === prev.audioMastering;
+    if (unchanged) {
+      return;
+    }
     if (!next.speechEnabled && this.snapshot.state === "SPEAKING") {
       this.stopSpeaking();
     }
