@@ -906,11 +906,12 @@ test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failu
   const validWav = encodePcm16ToWav(new Int16Array(4800), 24000);
   resetLocalTtsStateForTests();
 
-  // 1. Kokoro SIGKILL -> Piper fallback + cooldown skips Kokoro on next turn
+  // 1. Explicit Kokoro SIGKILL -> Piper fallback + cooldown skips Kokoro on next turn
   let kokoroCalls = 0;
   let piperCalls = 0;
   const fallbackRes = await synthesizeAssistantSpeechLocalWav("Hello Sir.", {
     callId: "call-1",
+    ttsProviderPreference: "kokoro",
     cooldownMs: 60_000,
     executors: {
       kokoro: async () => {
@@ -937,6 +938,7 @@ test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failu
 
   const secondRes = await synthesizeAssistantSpeechLocalWav("Second turn.", {
     callId: "call-1",
+    ttsProviderPreference: "kokoro",
     cooldownMs: 60_000,
     executors: {
       kokoro: async () => {
@@ -957,6 +959,7 @@ test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failu
   resetLocalTtsStateForTests();
   const bothFail = await synthesizeAssistantSpeechLocalWav("Secret spoken phrase", {
     callId: "call-2",
+    ttsProviderPreference: "kokoro",
     executors: {
       kokoro: async () => {
         const err = new Error("timeout") as Error & { code?: string; killed?: boolean; signal?: string };
@@ -991,8 +994,8 @@ test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failu
     return validWav;
   };
   const [r1, r2] = await Promise.all([
-    synthesizeAssistantSpeechLocalWav("Turn A", { executors: { kokoro: slowKokoro } }),
-    synthesizeAssistantSpeechLocalWav("Turn B", { executors: { kokoro: slowKokoro } }),
+    synthesizeAssistantSpeechLocalWav("Turn A", { executors: { piper: slowKokoro } }),
+    synthesizeAssistantSpeechLocalWav("Turn B", { executors: { piper: slowKokoro } }),
   ]);
   assert.equal(r1.ok, true);
   assert.equal(r2.ok, true);
@@ -1004,7 +1007,7 @@ test("Local TTS deterministic Kokoro->Piper fallback, cooldown, structured failu
   const cancelPromise = synthesizeAssistantSpeechLocalWav("Cancel me", {
     signal: ac.signal,
     executors: {
-      kokoro: ({ signal }: { signal?: AbortSignal }) =>
+      piper: ({ signal }: { signal?: AbortSignal }) =>
         new Promise((_resolve, reject) => {
           signal?.addEventListener("abort", () => {
             const err = new Error("Aborted");
@@ -1079,9 +1082,9 @@ test("VoIP server serializes rapid VAD turns, keeps call active during TTS, stre
     adminToken: "test-admin-token-1234",
     appUrl: `http://127.0.0.1:${turnPort}`,
     ttsExecutors: {
-      kokoro: async ({ signal }: { signal?: AbortSignal }) => {
+      piper: async ({ signal }: { signal?: AbortSignal }) => {
         if (failTtsOnPurpose) {
-          const err = new Error("kokoro failed") as Error & { code?: number };
+          const err = new Error("piper failed") as Error & { code?: number };
           err.code = 1;
           throw err;
         }
@@ -1103,9 +1106,9 @@ test("VoIP server serializes rapid VAD turns, keeps call active during TTS, stre
         activeSynth -= 1;
         return validWav;
       },
-      piper: async () => {
+      kokoro: async () => {
         if (failTtsOnPurpose) {
-          const err = new Error("piper failed") as Error & { code?: number };
+          const err = new Error("kokoro failed") as Error & { code?: number };
           err.code = 1;
           throw err;
         }

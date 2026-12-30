@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { inspectWavAndEncode8kMulawFrames } from "./audio-codec.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -13,14 +14,44 @@ const KOKORO_PY = path.join(AGENT_DIR, "venvs", "kokoro", "bin", "python");
 const KOKORO_MODEL = path.join(AGENT_DIR, "voices", "kokoro", "kokoro-v1.0.int8.onnx");
 const KOKORO_VOICES = path.join(AGENT_DIR, "voices", "kokoro", "voices.bin");
 const PIPER_BIN = path.join(AGENT_DIR, "venv", "bin", "piper");
+const PIPER_PY = path.join(AGENT_DIR, "venv", "bin", "python");
 const PIPER_DIR = path.join(AGENT_DIR, "voices", "piper");
 
 const DEFAULT_KOKORO_TIMEOUT_MS = 30_000;
 const DEFAULT_PIPER_TIMEOUT_MS = 20_000;
 const KOKORO_COOLDOWN_MS = 5 * 60_000;
+const WORKER_IDLE_MS = 5 * 60_000;
+
+const PIPER_WORKER_PY = [
+  "import json, sys, wave",
+  "from piper import PiperVoice",
+  "voices = {}",
+  "for line in sys.stdin:",
+  "    line = line.strip()",
+  "    if not line:",
+  "        continue",
+  "    req = json.loads(line)",
+  "    rid = req.get('id')",
+  "    try:",
+  "        model = req['model']",
+  "        if model not in voices:",
+  "            voices[model] = PiperVoice.load(model)",
+  "        text = req.get('text', '')",
+  "        out = req.get('out', '')",
+  "        if text and out:",
+  "            with wave.open(out, 'wb') as w:",
+  "                voices[model].synthesize_wav(text, w)",
+  "        sys.stdout.write(json.dumps({'id': rid, 'ok': True}) + '\\n')",
+  "        sys.stdout.flush()",
+  "    except Exception as e:",
+  "        sys.stdout.write(json.dumps({'id': rid, 'ok': False, 'error': str(e)[-250:]}) + '\\n')",
+  "        sys.stdout.flush()",
+].join("\n");
 
 let ttsQueueTail = Promise.resolve();
 let kokoroCooldownUntil = 0;
+let piperWorker = null;
+let piperIdleTimer = null;
 
 function sanitizeSubprocessOutput(raw) {
   if (!raw) return "";
@@ -80,9 +111,177 @@ export function normalizeHostTtsPreference(rawPref) {
   return "auto";
 }
 
+function stopPiperWorker() {
+  if (piperIdleTimer) {
+    clearTimeout(piperIdleTimer);
+    piperIdleTimer = null;
+  }
+  if (piperWorker) {
+    const w = piperWorker;
+    piperWorker = null;
+    try {
+      w.rl?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      w.proc.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function schedulePiperIdleShutdown() {
+  if (piperIdleTimer) clearTimeout(piperIdleTimer);
+  piperIdleTimer = setTimeout(() => {
+    stopPiperWorker();
+  }, WORKER_IDLE_MS);
+  piperIdleTimer.unref?.();
+}
+
+function ensurePiperWorker() {
+  if (piperWorker && !piperWorker.proc.killed && piperWorker.proc.exitCode === null) {
+    schedulePiperIdleShutdown();
+    return piperWorker;
+  }
+  const proc = spawn(PIPER_PY, ["-u", "-c", PIPER_WORKER_PY], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderrTail = "";
+  proc.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-600);
+  });
+  const pending = new Map();
+  const rl = readline.createInterface({ input: proc.stdout });
+  rl.on("line", (line) => {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const entry = pending.get(msg.id);
+    if (!entry) return;
+    pending.delete(msg.id);
+    entry.resolve(msg);
+  });
+  proc.on("exit", (code, signal) => {
+    if (piperWorker?.proc === proc) {
+      piperWorker = null;
+    }
+    for (const entry of pending.values()) {
+      const err = new Error("Piper worker exited");
+      err.code = code;
+      err.signal = signal;
+      err.stderr = stderrTail;
+      entry.reject(err);
+    }
+    pending.clear();
+  });
+  piperWorker = { proc, rl, pending, getStderr: () => stderrTail };
+  schedulePiperIdleShutdown();
+  return piperWorker;
+}
+
+async function runPersistentPiper({ cleanText, piperModel, timeoutMs, signal }) {
+  const worker = ensurePiperWorker();
+  const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const tmpWav = cleanText
+    ? path.join(os.tmpdir(), `ultron-voip-piper-${process.pid}-${reqId}.wav`)
+    : "";
+
+  try {
+    await new Promise((resolve, reject) => {
+      let timer = null;
+      const onAbort = () => {
+        if (timer) clearTimeout(timer);
+        worker.pending.delete(reqId);
+        stopPiperWorker();
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        worker.pending.delete(reqId);
+        stopPiperWorker();
+        const err = new Error("Piper worker timed out");
+        err.code = "ETIMEDOUT";
+        err.killed = true;
+        err.signal = "SIGTERM";
+        err.stderr = worker.getStderr();
+        reject(err);
+      }, timeoutMs);
+
+      worker.pending.set(reqId, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          if (!msg.ok) {
+            const err = new Error(msg.error || "Piper worker error");
+            err.code = 1;
+            err.stderr = msg.error || worker.getStderr();
+            reject(err);
+            return;
+          }
+          resolve();
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      });
+
+      worker.proc.stdin.write(
+        JSON.stringify({ id: reqId, model: piperModel, text: cleanText, out: tmpWav }) + "\n"
+      );
+    });
+
+    return tmpWav ? fs.readFileSync(tmpWav) : Buffer.alloc(0);
+  } finally {
+    if (tmpWav) {
+      try {
+        fs.unlinkSync(tmpWav);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export function resetLocalTtsStateForTests() {
   ttsQueueTail = Promise.resolve();
   kokoroCooldownUntil = 0;
+  stopPiperWorker();
+}
+
+export function warmupLocalTts(options = {}) {
+  const pref = normalizeHostTtsPreference(options.ttsProviderPreference);
+  if (pref === "kokoro") return;
+  if (!fs.existsSync(PIPER_PY)) return;
+  const piperModel = findPiperModel(options.piperCandidateId);
+  if (!piperModel) return;
+  void enqueueSerializedTts(async () => {
+    try {
+      await runPersistentPiper({
+        cleanText: "",
+        piperModel,
+        timeoutMs: DEFAULT_PIPER_TIMEOUT_MS,
+        signal: null,
+      });
+      options.log?.("tts.piper_warmed", { callId: options.callId || null });
+    } catch {
+      // ignore warmup errors; synthesis path will log if real failure occurs
+    }
+  });
 }
 
 async function runDefaultKokoro({ cleanText, kokoroVoiceId, timeoutMs, signal }) {
@@ -131,15 +330,18 @@ async function runDefaultKokoro({ cleanText, kokoroVoiceId, timeoutMs, signal })
 }
 
 async function runDefaultPiper({ cleanText, piperCandidateId, timeoutMs, signal }) {
-  if (!fs.existsSync(PIPER_BIN)) {
-    const err = new Error("Piper binary missing");
-    err.code = "BINARY_MISSING";
-    throw err;
-  }
   const piperModel = findPiperModel(piperCandidateId);
   if (!piperModel) {
     const err = new Error("Piper voice model missing");
     err.code = "MODEL_MISSING";
+    throw err;
+  }
+  if (fs.existsSync(PIPER_PY)) {
+    return runPersistentPiper({ cleanText, piperModel, timeoutMs, signal });
+  }
+  if (!fs.existsSync(PIPER_BIN)) {
+    const err = new Error("Piper binary missing");
+    err.code = "BINARY_MISSING";
     throw err;
   }
   const tmpWav = path.join(
@@ -169,8 +371,8 @@ function enqueueSerializedTts(taskFn) {
 }
 
 /**
- * Synthesizes assistant speech locally using serialized Kokoro -> Piper fallback,
- * returning structured WAV metadata or detailed failure diagnostics without logging text/secrets.
+ * Synthesizes assistant speech locally using serialized low-latency Piper-first (or explicit Kokoro)
+ * fallback, returning structured WAV metadata or detailed failure diagnostics without logging text/secrets.
  */
 export async function synthesizeAssistantSpeechLocalWav(text, options = {}) {
   const cleanText = String(text || "").trim().slice(0, 600);
@@ -195,10 +397,12 @@ export async function synthesizeAssistantSpeechLocalWav(text, options = {}) {
     const piperExec = options.executors?.piper || runDefaultPiper;
     const log = typeof options.log === "function" ? options.log : null;
 
+    // For real-time VoIP ('auto'), Piper warm synthesis (~1s) is ~10x faster than Kokoro (~10-25s on CPU).
+    // Only try Kokoro first when explicitly requested by preference.
     const order =
-      pref === "piper"
-        ? ["piper_local", "kokoro_local"]
-        : ["kokoro_local", "piper_local"];
+      pref === "kokoro"
+        ? ["kokoro_local", "piper_local"]
+        : ["piper_local", "kokoro_local"];
 
     const errors = [];
 

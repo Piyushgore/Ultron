@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { VoipCallManager, verifyBearerAdminToken, verifyVoipToken } from "./auth.mjs";
 import { inspectWavAndEncode8kMulawFrames } from "./audio-codec.mjs";
-import { synthesizeAssistantSpeechLocalWav } from "./local-tts.mjs";
+import { synthesizeAssistantSpeechLocalWav, warmupLocalTts } from "./local-tts.mjs";
 import { UltronWebRtcHostPeer, logVoip } from "./webrtc-host.mjs";
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".ultron-voip", "config.json");
@@ -668,6 +668,9 @@ export function createVoipServer(configOverride = null) {
         if (msg.type === "webrtc.offer" && msg.sdp && !hasExternalHost) {
           const callId = callManager.activeCall?.callId || "call-direct";
           logVoip("webrtc.offer_received", { callId });
+          if (!cfg.ttsExecutors) {
+            warmupLocalTts({ ...assistantVoicePrefs, callId, log: logVoip });
+          }
           void (async () => {
             await closeHostPeer("new_webrtc_offer");
             const offerSeq = activeHostOfferSeq;
