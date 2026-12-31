@@ -5,30 +5,26 @@ import {
   AiProviderError,
 } from "@/lib/server/ai/types";
 
-export const GEMINI_MODEL = "gemini-3.5-flash-lite";
-export const GEMINI_FAST_MODEL = "gemini-3.1-flash-lite";
+export const GEMINI_MODEL =
+  process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+export const GEMINI_FAST_MODEL =
+  process.env.GEMINI_FAST_MODEL?.trim() || "gemini-2.5-flash-lite";
 
-const GEMINI_DEEP_MODELS = [
-  GEMINI_MODEL,
-  "gemini-3-flash-preview",
-  GEMINI_FAST_MODEL,
-  "gemini-flash-lite-latest",
-];
+const GEMINI_DEEP_MODELS = [GEMINI_MODEL, GEMINI_FAST_MODEL];
 
-const GEMINI_FAST_MODELS = [
-  GEMINI_FAST_MODEL,
-  "gemini-flash-lite-latest",
-  GEMINI_MODEL,
-  "gemini-3-flash-preview",
-];
+const GEMINI_FAST_MODELS = [GEMINI_FAST_MODEL, GEMINI_MODEL];
 
 function isRetryableGeminiError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
   const status = (error as { status?: number })?.status;
-  if (status === 503 || status === 429 || status === 404 || status === 500) {
+  // Never retry 404 (model not found) or 400/401/403 permanent configuration errors
+  if (status === 404 || status === 400 || status === 401 || status === 403) {
+    return false;
+  }
+  if (status === 503 || status === 429 || status === 500) {
     return true;
   }
-  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|Deadline expired|NOT_FOUND|timed out|timeout|ABORT_ERR|fetch failed/i.test(
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|Deadline expired|timed out|timeout|ABORT_ERR|fetch failed/i.test(
     msg
   );
 }

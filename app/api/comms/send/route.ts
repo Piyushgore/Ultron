@@ -28,6 +28,8 @@ export async function POST(request: Request) {
     const text = String(body?.body || "").trim();
     const subject = body?.subject ? String(body.subject) : undefined;
     const threadId = body?.threadId ? String(body.threadId) : undefined;
+    const inReplyTo = body?.inReplyTo ? String(body.inReplyTo) : undefined;
+    const references = body?.references ? String(body.references) : undefined;
     const commsItemId = body?.commsItemId ? String(body.commsItemId) : undefined;
 
     if (!SENDABLE_CHANNELS.has(channel) || !to || !text) {
@@ -43,6 +45,8 @@ export async function POST(request: Request) {
       body: text,
       subject,
       threadId,
+      inReplyTo,
+      references,
     });
 
     if (commsItemId) {

@@ -215,9 +215,9 @@ export function selectActiveTtsProvider(
     return preferred ?? null;
   }
 
+  // Exclude heavyweight in-browser kokoro_web from automatic selection to protect tab RAM
   const priority: TtsProviderId[] = [
     "kokoro_local",
-    "kokoro_web",
     "piper_local",
     "browser_native",
   ];

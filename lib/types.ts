@@ -56,6 +56,8 @@ export interface CommsItem {
   status: CommsItemStatus;
   threadId?: string;
   externalId?: string;
+  inReplyTo?: string;
+  references?: string;
   draftReply?: string;
   callDurationSec?: number;
 }
@@ -66,6 +68,8 @@ export interface CommsReplyProposal {
   subject?: string;
   body: string;
   threadId?: string;
+  inReplyTo?: string;
+  references?: string;
   commsItemId?: string;
   status: "pending" | "sent" | "cancelled";
 }

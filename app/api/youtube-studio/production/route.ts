@@ -11,7 +11,10 @@ import {
   startProductionForIdea,
   updateProductionJobScript,
 } from "@/lib/server/youtube-studio/production/service";
-import { listProductionJobs } from "@/lib/server/youtube-studio/production/store";
+import {
+  deleteProductionJobs,
+  listProductionJobs,
+} from "@/lib/server/youtube-studio/production/store";
 import { getYouTubePublishingAuthStatus } from "@/lib/server/youtube-studio/publishing/service";
 import type {
   CaptionMode,
@@ -150,5 +153,48 @@ export async function POST(request: Request) {
     const msg =
       error instanceof Error ? error.message : "Production request failed.";
     return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      jobIds?: unknown;
+      deleteDriveDrafts?: boolean;
+    };
+    const jobIds = Array.isArray(body.jobIds)
+      ? body.jobIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+
+    if (jobIds.length === 0) {
+      return NextResponse.json(
+        { error: "At least one jobId is required." },
+        { status: 400 }
+      );
+    }
+
+    const result = await deleteProductionJobs({
+      jobIds,
+      deleteDriveDrafts: Boolean(body.deleteDriveDrafts),
+    });
+
+    if (result.deletedIds.length === 0 && result.skippedActiveIds.length > 0) {
+      return NextResponse.json(
+        {
+          error: "Active production jobs cannot be deleted while running.",
+          code: "ACTIVE_JOB_DELETE_BLOCKED",
+          ...result,
+        },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({ ok: true, ...result }, { status: 200 });
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : "Failed to delete production history.";
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

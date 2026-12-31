@@ -314,3 +314,25 @@ export async function fetchDriveFileResponse(params: {
     { headers }
   );
 }
+
+export async function trashDriveFile(params: {
+  accessToken: string;
+  fileId: string;
+  fetchFn?: typeof fetch;
+}): Promise<boolean> {
+  const fetchFn = params.fetchFn ?? fetch;
+  const res = await fetchFn(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      params.fileId
+    )}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ trashed: true }),
+    }
+  );
+  return res.ok;
+}

@@ -252,6 +252,71 @@ export async function fetchYouTubeDashboard(
   return { channel, latestVideos, topComments };
 }
 
+const EMAIL_CANDIDATE_RE =
+  /([a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/g;
+const STRICT_EMAIL_RE =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+
+/**
+ * Extracts and validates clean RFC-5322 email addresses from raw header values
+ * (handles quoted/unquoted display names with commas, angle brackets, and multi-recipient lists).
+ */
+export function extractValidEmailAddresses(raw: string): string[] {
+  if (/[\r\n]/.test(String(raw || ""))) return [];
+  const cleaned = String(raw || "").trim();
+  if (!cleaned) return [];
+
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const addIfValid = (candidate: string) => {
+    const email = candidate.trim().replace(/^<+|>+$/g, "").toLowerCase();
+    if (!email || !STRICT_EMAIL_RE.test(email)) return;
+    if (!seen.has(email)) {
+      seen.add(email);
+      results.push(email);
+    }
+  };
+
+  // Split by commas outside quotes so "Doe, John" <j@x.com> stays together,
+  // and if unquoted commas appear inside display names (Acme, Inc. <a@b.com>),
+  // angle-bracketed matches are still extracted cleanly per segment or globally.
+  const angleMatches = cleaned.match(/<[^<>]+>/g);
+  if (angleMatches && angleMatches.length > 0) {
+    for (const bracketed of angleMatches) {
+      addIfValid(bracketed);
+    }
+    // Also catch any bare email outside angle brackets in mixed lists
+    const withoutAngles = cleaned.replace(/<[^<>]+>/g, " ");
+    for (const m of withoutAngles.match(EMAIL_CANDIDATE_RE) || []) {
+      addIfValid(m);
+    }
+    return results;
+  }
+
+  for (const part of cleaned.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (STRICT_EMAIL_RE.test(trimmed)) {
+      addIfValid(trimmed);
+    } else {
+      const embedded = trimmed.match(EMAIL_CANDIDATE_RE);
+      if (embedded) {
+        for (const e of embedded) addIfValid(e);
+      }
+    }
+  }
+  return results;
+}
+
+export function normalizeGmailToHeader(raw: string): string {
+  const emails = extractValidEmailAddresses(raw);
+  return emails.join(", ");
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return String(value || "").replace(/[\r\n]+/g, " ").trim();
+}
+
 export async function fetchRecentGmailMessages(
   accessToken: string,
   maxResults = 8
@@ -275,7 +340,7 @@ export async function fetchRecentGmailMessages(
   const details = await Promise.all(
     msgRefs.slice(0, maxResults).map(async (ref: { id: string }) => {
       const msgRes = await fetch(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata&metadataHeaders=From&metadataHeaders=Reply-To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=References`,
         { headers: { Authorization: `Bearer ${accessToken}` } }
       );
       if (!msgRes.ok) return null;
@@ -293,13 +358,23 @@ export async function fetchRecentGmailMessages(
       "";
     const internalMs = Number(msg.internalDate || Date.now());
     const labelIds: string[] = Array.isArray(msg.labelIds) ? msg.labelIds : [];
+    const rawFrom = getHeader("From");
+    const rawReplyTo = getHeader("Reply-To");
+    const replyAddress =
+      normalizeGmailToHeader(rawReplyTo) || normalizeGmailToHeader(rawFrom);
+    const messageId = sanitizeHeaderValue(getHeader("Message-ID"));
+    const refs = sanitizeHeaderValue(getHeader("References"));
+    const combinedRefs = [refs, messageId].filter(Boolean).join(" ").trim();
+
     items.push({
       id: `gmail-${msg.id}`,
       externalId: msg.id,
       threadId: msg.threadId,
+      ...(messageId ? { inReplyTo: messageId } : {}),
+      ...(combinedRefs ? { references: combinedRefs } : {}),
       channel: "gmail",
       direction: "inbound",
-      from: getHeader("From") || "Unknown Sender",
+      from: replyAddress || rawFrom || "Unknown Sender",
       subject: getHeader("Subject") || "(No Subject)",
       body: String(msg.snippet || ""),
       timestamp: new Date(internalMs).toISOString(),
@@ -311,23 +386,45 @@ export async function fetchRecentGmailMessages(
 
 export async function sendGmailReply(
   accessToken: string,
-  input: { to: string; subject?: string; body: string; threadId?: string }
-): Promise<{ id: string }> {
-  const safeSubject = (input.subject || "Reply from ULTRON").replace(
-    /[\r\n]+/g,
-    " "
-  );
-  const safeTo = input.to.replace(/[\r\n]+/g, " ").trim();
+  input: {
+    to: string;
+    subject?: string;
+    body: string;
+    threadId?: string;
+    inReplyTo?: string;
+    references?: string;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<{ id: string; to?: string }> {
+  const safeTo = normalizeGmailToHeader(input.to);
+  if (!safeTo) {
+    throw new Error(
+      "Invalid or missing recipient email address for Gmail reply."
+    );
+  }
+
+  let safeSubject = sanitizeHeaderValue(input.subject || "Reply from ULTRON");
+  if ((input.threadId || input.inReplyTo) && !/^re:/i.test(safeSubject)) {
+    safeSubject = `Re: ${safeSubject}`;
+  }
+
+  const safeInReplyTo = sanitizeHeaderValue(input.inReplyTo || "");
+  const safeRefs = sanitizeHeaderValue(input.references || safeInReplyTo);
+
   const mimeLines = [
     `To: ${safeTo}`,
     `Subject: ${safeSubject}`,
+    ...(safeInReplyTo ? [`In-Reply-To: ${safeInReplyTo}`] : []),
+    ...(safeRefs ? [`References: ${safeRefs}`] : []),
+    "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=utf-8",
     "",
     input.body,
   ];
   const raw = Buffer.from(mimeLines.join("\r\n"), "utf8").toString("base64url");
 
-  const res = await fetch(
+  const fetchFn = input.fetchImpl ?? fetch;
+  const res = await fetchFn(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
     {
       method: "POST",
@@ -345,5 +442,5 @@ export async function sendGmailReply(
   if (!res.ok) {
     throw new Error(data?.error?.message || `Gmail send failed (${res.status})`);
   }
-  return { id: String(data.id || "") };
+  return { id: String(data.id || ""), to: safeTo };
 }

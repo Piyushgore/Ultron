@@ -13,6 +13,11 @@ import {
   classifyConversationIntent,
   mentionsComputerControl,
 } from "@/lib/server/ai/identity-protocol";
+import {
+  buildRollingConversationContext,
+  planTurnOrchestration,
+  selectRelevantMemories,
+} from "@/lib/server/ai/context-engine";
 import { routeStructuredTask, routeTextTask } from "@/lib/server/ai/router";
 import {
   GEMINI_BULK_MEMORIES_SCHEMA,
@@ -70,21 +75,32 @@ function formatIstNow(): string {
   });
 }
 
-function formatMemoriesForPrompt(memories: MemoryItem[]): {
+function formatMemoriesForPrompt(
+  memories: MemoryItem[],
+  query = ""
+): {
   rulesBlock: string;
   contextBlock: string;
 } {
-  const ruleItems = memories.filter((m) => m.category === "rules");
-  const otherItems = memories.filter((m) => m.category !== "rules");
+  const { rules, contextMemories, totalAvailable } = selectRelevantMemories(
+    memories,
+    query,
+    { maxContextMemories: 12 }
+  );
 
   const rulesBlock =
-    ruleItems.length > 0
-      ? ruleItems.map((m) => `- ${m.content}`).join("\n")
+    rules.length > 0
+      ? rules.map((m) => `- ${m.content}`).join("\n")
       : "No custom rules saved yet.";
 
   const contextBlock =
-    otherItems.length > 0
-      ? otherItems.map((m) => `- [${m.category}] ${m.content}`).join("\n")
+    contextMemories.length > 0
+      ? contextMemories
+          .map((m) => `- [${m.category}] ${m.content}`)
+          .join("\n") +
+        (totalAvailable > contextMemories.length + rules.length
+          ? `\n(${totalAvailable - contextMemories.length - rules.length} lower-relevance memories omitted for focus)`
+          : "")
       : "No saved memories yet.";
 
   return { rulesBlock, contextBlock };
@@ -95,10 +111,14 @@ export function buildUltronSystemInstruction(
   options?: {
     capabilities?: UltronCapabilitySnapshot;
     intent?: ConversationIntent;
+    query?: string;
     now?: Date;
   }
 ): string {
-  const { rulesBlock, contextBlock } = formatMemoriesForPrompt(memories);
+  const { rulesBlock, contextBlock } = formatMemoriesForPrompt(
+    memories,
+    options?.query || ""
+  );
   const identityBlock = buildIdentityProtocolSection({
     capabilities: options?.capabilities,
     intent: options?.intent,
@@ -107,22 +127,16 @@ export function buildUltronSystemInstruction(
   return `${identityBlock}
 
 USER CONTEXT:
-- Name: Piyush
-- Location: Pune, India (Timezone: Asia/Kolkata, IST +05:30)
-- Academics: Second-Year BSc Computer Science (SYBSc CS) student in Pune.
-- Venture: Building a fitness coaching brand called EMPOWERLIFE4U.
+- Name: Piyush (Pune, India | Asia/Kolkata IST +05:30)
+- Code rule: Wrap code in clean fenced markdown blocks; omit inline comments unless requested.
 
-STRICT CODE GENERATION RULE:
-- Whenever you write code, wrap it in clean fenced markdown code blocks with the language identifier.
-- NEVER add inline comments (like // or # comments) inside generated code unless Boss explicitly requests comments.
-
-MANDATORY BEHAVIORAL RULES & PREFERENCES FROM BOSS (FOLLOW STRICTLY ON EVERY REPLY):
+MANDATORY BEHAVIORAL RULES (FOLLOW STRICTLY):
 ${rulesBlock}
 
 CURRENT DATE & TIME (IST):
 ${formatIstNow()}
 
-ACTIVE MEMORIES ABOUT BOSS:
+RELEVANT ACTIVE MEMORIES:
 ${contextBlock}`;
 }
 
@@ -194,22 +208,62 @@ export async function generateUltronChatReply(params: {
           .join("\n")}`
       : "";
 
-  const computerTaskInstruction = computerDisconnected
-    ? `6. Computer control (desktop and browser) is currently DISCONNECTED/UNAVAILABLE. NEVER populate computerProposal (always set computerProposal to null) and never claim a desktop or browser task was executed.`
-    : `6. If Sir asks to control the dedicated Chromium browser (open a public HTTPS website, read/summarize a page) or launch a whitelisted desktop GUI app (only "code", "libreoffice", "nautilus"), populate computerProposal with structured allowlisted steps and postconditions for approval (NEVER propose terminal apps, shell commands, or restricted banking/auth domains); otherwise set computerProposal to null.`;
+  const plan = planTurnOrchestration(params.message, {
+    hasDocumentContext: Boolean(params.documentContext),
+    hasWebContext: Boolean(params.webContext),
+    computerConnected: !computerDisconnected,
+  });
+
+  const taskRules: string[] = [
+    "1. Respond naturally in character per the ULTRON Identity Protocol.",
+    "2. Extract ONLY genuinely new durable facts into memoriesToSave (avoid duplicating active memories).",
+  ];
+  if (plan.needsCalendarProposal) {
+    taskRules.push(
+      "3. Calendar request detected: populate calendarProposal with IST (+05:30) ISO timestamps for user approval; otherwise null."
+    );
+  } else {
+    taskRules.push("3. Set calendarProposal to null.");
+  }
+  if (plan.needsCommsProposal) {
+    taskRules.push(
+      "4. Comms/email reply request detected: populate commsProposal with exact recipient email (no display names for Gmail), subject, threadId, and body for approval; otherwise null."
+    );
+  } else {
+    taskRules.push("4. Set commsProposal to null.");
+  }
+  if (plan.needsCallProposal) {
+    taskRules.push(
+      "5. Phone call request detected: populate callProposal (toName, toPhone from memories or '', objective, language defaulting to Marathi); otherwise null."
+    );
+  } else {
+    taskRules.push("5. Set callProposal to null.");
+  }
+  if (computerDisconnected) {
+    taskRules.push(
+      "6. Computer control is DISCONNECTED: ALWAYS set computerProposal to null and never claim desktop/browser execution."
+    );
+  } else if (plan.needsComputerProposal) {
+    taskRules.push(
+      "6. Computer control request detected: populate allowlisted computerProposal steps for explicit approval; otherwise null."
+    );
+  } else {
+    taskRules.push("6. Set computerProposal to null.");
+  }
+
+  const { sessionSummary, recentHistory } = buildRollingConversationContext(
+    params.history
+  );
+  const summarySection = sessionSummary ? `\n\n${sessionSummary}` : "";
 
   const systemInstruction =
     buildUltronSystemInstruction(params.memories, {
       capabilities: params.capabilities,
       intent,
+      query: params.message,
     }) +
-    `\n\nTASK INSTRUCTIONS:
-1. Respond to the user naturally in character according to the ULTRON Identity & Personality Protocol.
-2. Extract ONLY genuinely new, durable personal facts, goals, SYBSc CS subjects, fitness/diet targets, EMPOWERLIFE4U tasks, people, or reminders into memoriesToSave (do not duplicate existing memories).
-3. If Sir asks to schedule a meeting/event/reminder on Google Calendar (e.g. "meeting kal 4 baje set karo"), populate calendarProposal with ISO-8601 timestamps in +05:30 offset (default 1 hour duration if unspecified) and confirm the proposed slot for approval; otherwise set calendarProposal to null.
-4. If Sir asks to reply to or send an email/message (Gmail, WhatsApp, Telegram, SMS, Instagram, Facebook), populate commsProposal with channel, recipient ("to"), optional subject/threadId/commsItemId from RECENT INBOUND MESSAGES, and the exact message body for approval before sending; otherwise set commsProposal to null.
-5. If Sir asks to place a phone call to someone and deliver a message (e.g. "call mom and tell her to make my tiffin"), populate callProposal with toName, toPhone (look up phone number from ACTIVE MEMORIES if stored, otherwise empty string ""), objective (clear instruction of what to tell/ask on the call), and language (DEFAULT to "Marathi" unless Sir explicitly requests Hindi, English, or another language); otherwise set callProposal to null.
-${computerTaskInstruction}`;
+    summarySection +
+    `\n\nTASK INSTRUCTIONS:\n${taskRules.join("\n")}`;
 
   const studioSection = params.studioContext
     ? `\n\nYOUTUBE STUDIO PERSISTED STATE (TRUTHFUL FACTS ONLY — NEVER INVENT PROGRESS OR CONFUSE IDEA APPROVAL, PRODUCTION COMPLETION, PUBLISHING APPROVAL, AND YOUTUBE UPLOAD):\n${params.studioContext}`
@@ -248,9 +302,7 @@ ${computerTaskInstruction}`;
 
   const useFastModel =
     Boolean(params.voiceCallMode) ||
-    (!params.documentContext &&
-      !params.webContext &&
-      !isComplexPrompt(params.message));
+    (!plan.isComplexReasoning && !isComplexPrompt(params.message));
   const voiceCallInstruction = params.voiceCallMode
     ? "\n\nLIVE VOICE CALL MODE: Keep spokenReply concise, natural, and crisp (1-2 sentences, under 30 words) so real-time voice synthesis responds quickly."
     : "";
@@ -266,7 +318,7 @@ ${computerTaskInstruction}`;
       documentSection +
       webSection,
     systemInstruction: systemInstruction + voiceCallInstruction,
-    history: params.history,
+    history: recentHistory,
     groqSchema: GROQ_CHAT_SCHEMA,
     geminiSchema: GEMINI_CHAT_SCHEMA,
     validator: validateChatReplyPayload,

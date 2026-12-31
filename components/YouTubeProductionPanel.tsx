@@ -17,6 +17,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  Trash2,
 } from "lucide-react";
 import { YouTubePublishingReview } from "@/components/YouTubePublishingReview";
 import type { StudioNotification } from "@/lib/server/youtube-studio/notifications";
@@ -103,6 +104,9 @@ export function YouTubeProductionPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [deleteDialogIds, setDeleteDialogIds] = useState<string[] | null>(null);
+  const [deleteDriveDrafts, setDeleteDriveDrafts] = useState(false);
   const [uploadOAuthError] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     return new URLSearchParams(window.location.search).get(
@@ -201,11 +205,61 @@ export function YouTubeProductionPanel() {
   const hasActiveJob = jobs.some((j) => ACTIVE_STATES.has(j.status));
   useEffect(() => {
     if (!hasActiveJob) return;
-    const timer = setInterval(() => {
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshData();
-    }, 2500);
-  return () => clearInterval(timer);
+    };
+    const timer = setInterval(tick, 4000);
+    const onVis = () => {
+      if (!document.hidden) void refreshData();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [hasActiveJob, refreshData]);
+
+  const deletableJobs = jobs.filter((j) => !ACTIVE_STATES.has(j.status));
+  const toggleSelectJob = (jobId: string) => {
+    setSelectedJobIds((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId]
+    );
+  };
+
+  const confirmDeleteJobs = async () => {
+    if (!deleteDialogIds || deleteDialogIds.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/youtube-studio/production", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobIds: deleteDialogIds,
+          deleteDriveDrafts,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to delete production history.");
+      }
+      if (Array.isArray(data.jobs)) {
+        setJobs(data.jobs as ProductionJob[]);
+      }
+      setSelectedJobIds((prev) =>
+        prev.filter((id) => !deleteDialogIds.includes(id))
+      );
+      setDeleteDialogIds(null);
+      setDeleteDriveDrafts(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to delete production history."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const postPublishingAction = async (payload: Record<string, unknown>) => {
     setBusy(true);
@@ -763,8 +817,40 @@ export function YouTubeProductionPanel() {
 
       {/* Production Jobs Queue & Draft Preview */}
       <div className="space-y-3 pt-2 border-t border-white/10">
-        <div className="text-[11px] uppercase text-zinc-400">
-          Production Jobs ({jobs.length})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] uppercase text-zinc-400">
+            Production Jobs ({jobs.length})
+          </div>
+          {deletableJobs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedJobIds((prev) =>
+                    prev.length === deletableJobs.length
+                      ? []
+                      : deletableJobs.map((j) => j.id)
+                  )
+                }
+                className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-zinc-300 hover:text-white cursor-pointer"
+              >
+                {selectedJobIds.length === deletableJobs.length
+                  ? "Clear Selection"
+                  : "Select Deletable"}
+              </button>
+              {selectedJobIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDeleteDialogIds(selectedJobIds)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-500/45 bg-rose-500/15 px-2.5 py-1 text-rose-200 hover:bg-rose-500/25 cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Delete Selected ({selectedJobIds.length})</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
         {jobs.length === 0 ? (
           <p className="text-xs text-zinc-500">No production jobs started yet.</p>
@@ -772,6 +858,7 @@ export function YouTubeProductionPanel() {
           jobs.map((job) => {
             const isActive = ACTIVE_STATES.has(job.status);
             const isExpanded = expandedJobId === job.id;
+            const isSelected = selectedJobIds.includes(job.id);
   return (
               <div
                 key={job.id}
@@ -780,6 +867,15 @@ export function YouTubeProductionPanel() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-bold text-white flex items-center gap-2">
+                      {!isActive && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${job.ideaTitle}`}
+                          checked={isSelected}
+                          onChange={() => toggleSelectJob(job.id)}
+                          className="h-3.5 w-3.5 accent-[#ff3046] cursor-pointer"
+                        />
+                      )}
                       {isActive && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00e5ff]" />}
                       {job.status === "READY_FOR_REVIEW" && (
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
@@ -894,6 +990,18 @@ export function YouTubeProductionPanel() {
                           ? "Review & Approve for YouTube Publishing"
                           : "Inspect Draft"}
                     </button>
+                    {!isActive && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setDeleteDialogIds([job.id])}
+                        title="Delete from production history"
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20 cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1102,6 +1210,57 @@ export function YouTubeProductionPanel() {
                   </a>
                 </div>
               ))}
+          </div>
+        </div>
+      )}
+
+      {deleteDialogIds && deleteDialogIds.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#080912] p-5 text-xs space-y-4 shadow-[0_0_40px_rgba(255,48,70,0.2)]">
+            <h3 className="text-sm font-bold text-white">
+              Delete {deleteDialogIds.length} Production History{" "}
+              {deleteDialogIds.length === 1 ? "Entry" : "Entries"}?
+            </h3>
+            <p className="text-zinc-300 leading-relaxed">
+              This removes the selected completed/failed items from your visible
+              production history and clears their review notifications. Permanent
+              configuration, OAuth tokens, budget records, and published YouTube
+              videos are never touched.
+            </p>
+            <label className="flex items-start gap-2 rounded-xl border border-white/10 bg-black/50 p-3 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteDriveDrafts}
+                onChange={(e) => setDeleteDriveDrafts(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[#ff3046]"
+              />
+              <span>
+                Also move unpublished Google Drive draft artifacts to Trash
+                (published videos&apos; Drive files remain untouched).
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setDeleteDialogIds(null);
+                  setDeleteDriveDrafts(false);
+                }}
+                className="rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-zinc-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void confirmDeleteJobs()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-50"
+              >
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Confirm Delete</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

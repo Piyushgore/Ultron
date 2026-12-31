@@ -55,19 +55,39 @@ export function MeetingModeModal(props: {
   );
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
-  const [transcript, setTranscript] = useState("");
+  const [transcript, setTranscript] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return window.localStorage.getItem("ultron_meeting_draft_v1") || "";
+  });
   const [interimText, setInterimText] = useState("");
   const [isSummarizing, setIsSummarizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<MeetingSummaryResult | null>(null);
+  const supportsDisplayMedia =
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices && "getDisplayMedia" in navigator.mediaDevices);
 
   const recRef = useRef<SpeechRecLike | null>(null);
   const shouldKeepListeningRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunkRotateTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const streamsRef = useRef<MediaStream[]>([]);
   const mixCtxRef = useRef<AudioContext | null>(null);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (transcript.trim()) {
+      window.localStorage.setItem("ultron_meeting_draft_v1", transcript);
+    } else {
+      window.localStorage.removeItem("ultron_meeting_draft_v1");
+    }
+  }, [transcript]);
+
   const cleanupMediaStreams = useCallback(() => {
+    if (chunkRotateTimerRef.current) {
+      clearInterval(chunkRotateTimerRef.current);
+      chunkRotateTimerRef.current = null;
+    }
     for (const stream of streamsRef.current) {
       for (const track of stream.getTracks()) {
         track.stop();
@@ -175,27 +195,9 @@ export function MeetingModeModal(props: {
           "audio/webm",
           "audio/mp4",
         ].find((t) => MediaRecorder.isTypeSupported(t));
-        const recorder = preferred
-          ? new MediaRecorder(targetStream, { mimeType: preferred })
-          : new MediaRecorder(targetStream);
 
-        const chunks: BlobPart[] = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            chunks.push(e.data);
-          }
-        };
-
-        recorder.onstop = async () => {
-          mediaRecorderRef.current = null;
-          cleanupMediaStreams();
-          setIsRecording(false);
-          setInterimText("");
-          const blob = new Blob(chunks, {
-            type: recorder.mimeType || "audio/webm",
-          });
+        const transcribeBlob = async (blob: Blob) => {
           if (blob.size < 500) return;
-
           setIsTranscribingAudio(true);
           try {
             const form = new FormData();
@@ -224,13 +226,47 @@ export function MeetingModeModal(props: {
           }
         };
 
-        mediaRecorderRef.current = recorder;
-        recorder.start(1000);
+        const startSegmentRecorder = () => {
+          const recorder = preferred
+            ? new MediaRecorder(targetStream, { mimeType: preferred })
+            : new MediaRecorder(targetStream);
+          const chunks: BlobPart[] = [];
+          recorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) {
+              chunks.push(e.data);
+            }
+          };
+          recorder.onstop = () => {
+            const blob = new Blob(chunks, {
+              type: recorder.mimeType || "audio/webm",
+            });
+            void transcribeBlob(blob);
+            if (shouldKeepListeningRef.current) {
+              startSegmentRecorder();
+            } else {
+              mediaRecorderRef.current = null;
+              cleanupMediaStreams();
+              setIsRecording(false);
+              setInterimText("");
+            }
+          };
+          mediaRecorderRef.current = recorder;
+          recorder.start(1000);
+        };
+
+        shouldKeepListeningRef.current = true;
+        startSegmentRecorder();
+        chunkRotateTimerRef.current = setInterval(() => {
+          const rec = mediaRecorderRef.current;
+          if (rec && rec.state === "recording" && shouldKeepListeningRef.current) {
+            rec.stop();
+          }
+        }, 60_000);
         setIsRecording(true);
         setInterimText(
           withDisplayTab
-            ? "Capturing Meeting Tab + Mic audio... Pause when ready to transcribe."
-            : "Recording audio... Pause when ready to transcribe via Gemini."
+            ? "Capturing Meeting Tab + Mic audio (auto-transcribing every 60s)..."
+            : "Recording audio (auto-transcribing every 60s via Gemini)..."
         );
       } catch {
         cleanupMediaStreams();
@@ -387,9 +423,9 @@ export function MeetingModeModal(props: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-md">
-      <div className="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#ff3046]/40 bg-[#08080f] shadow-[0_0_50px_rgba(255,48,70,0.25)]">
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-3 backdrop-blur-md">
+      <div className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#ff3046]/40 bg-[#08080f] shadow-[0_0_50px_rgba(255,48,70,0.25)]">
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3.5 py-3 sm:px-5 sm:py-3.5">
           <div className="flex items-center gap-2.5">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
@@ -414,7 +450,7 @@ export function MeetingModeModal(props: {
           </button>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+        <div className="flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-black/60 p-1">
               {(["Lecture", "Meeting", "Call"] as const).map((label) => (
@@ -447,19 +483,21 @@ export function MeetingModeModal(props: {
                 <Mic className="h-3 w-3" />
                 <span>Mic</span>
               </button>
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => setCaptureSource("tab_and_mic")}
-                className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-mono transition cursor-pointer disabled:opacity-50 ${
-                  captureSource === "tab_and_mic"
-                    ? "bg-[#00e5ff]/20 text-[#00e5ff] border border-[#00e5ff]/45"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                <MonitorSpeaker className="h-3 w-3" />
-                <span>Meet Tab + Mic</span>
-              </button>
+              {supportsDisplayMedia && (
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => setCaptureSource("tab_and_mic")}
+                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-mono transition cursor-pointer disabled:opacity-50 ${
+                    captureSource === "tab_and_mic"
+                      ? "bg-[#00e5ff]/20 text-[#00e5ff] border border-[#00e5ff]/45"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  <MonitorSpeaker className="h-3 w-3" />
+                  <span>Meet Tab + Mic</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -560,15 +598,18 @@ export function MeetingModeModal(props: {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-white/10 bg-black/60 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/60 px-3.5 py-3 sm:px-5">
           <button
             type="button"
             onClick={() => {
               setTranscript("");
               setSummary(null);
               setError(null);
+              if (typeof window !== "undefined") {
+                window.localStorage.removeItem("ultron_meeting_draft_v1");
+              }
             }}
-            className="text-xs font-mono text-zinc-400 hover:text-white cursor-pointer"
+            className="min-h-[40px] px-2 text-xs font-mono text-zinc-400 hover:text-white cursor-pointer"
           >
             Clear
           </button>
@@ -576,7 +617,7 @@ export function MeetingModeModal(props: {
             type="button"
             disabled={isSummarizing || isTranscribingAudio}
             onClick={handleSummarize}
-            className="flex items-center gap-2 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(255,48,70,0.4)] hover:bg-[#ff475b] disabled:opacity-50 cursor-pointer"
+            className="flex min-h-[40px] items-center gap-2 rounded-xl bg-[#ff3046] px-4 py-2 text-xs font-semibold text-white shadow-[0_0_20px_rgba(255,48,70,0.4)] hover:bg-[#ff475b] disabled:opacity-50 cursor-pointer"
           >
             {isSummarizing ? (
               <Loader2 className="h-4 w-4 animate-spin" />

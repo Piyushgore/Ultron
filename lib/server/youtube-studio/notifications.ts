@@ -126,3 +126,18 @@ export async function notifyJobReadyForReview(params: {
   await (deps.write ?? defaultStore.write)([created, ...existing].slice(0, 50));
   return created;
 }
+
+export async function deleteNotificationsForJobIds(
+  jobIds: string[],
+  deps: NotificationStoreDeps = {}
+): Promise<number> {
+  if (!jobIds.length) return 0;
+  const targetSet = new Set(jobIds);
+  const existing = await listStudioNotifications(deps);
+  const next = existing.filter((n) => !targetSet.has(n.jobId));
+  const removedCount = existing.length - next.length;
+  if (removedCount > 0) {
+    await (deps.write ?? defaultStore.write)(next);
+  }
+  return removedCount;
+}

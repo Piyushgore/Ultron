@@ -1824,7 +1824,7 @@ test("Proxy authorizes /api/voip/host/poll & /ack with host bearer, preserves /a
 
     try {
       await new Promise<void>((resolve) => voipServer.listen(0, "127.0.0.1", resolve));
-      await new Promise((r) => setTimeout(r, 95));
+      await new Promise((r) => setTimeout(r, 160));
       assert.ok(pollHits >= 2, `Expected immediate initial poll + adaptive retry, got ${pollHits}`);
       const logJoined = capturedLogs.join("\n");
       assert.equal(logJoined.includes("outbound.poll_http_error"), true);

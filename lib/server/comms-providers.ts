@@ -65,6 +65,8 @@ export async function dispatchChannelReply(params: {
   body: string;
   subject?: string;
   threadId?: string;
+  inReplyTo?: string;
+  references?: string;
 }): Promise<{ externalId?: string }> {
   const env = getCommsEnvConfig();
 
@@ -85,6 +87,8 @@ export async function dispatchChannelReply(params: {
       subject: params.subject,
       body: params.body,
       threadId: params.threadId,
+      inReplyTo: params.inReplyTo,
+      references: params.references,
     });
     return { externalId: res.id };
   }
