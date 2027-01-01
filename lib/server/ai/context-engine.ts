@@ -275,7 +275,7 @@ export function planTurnOrchestration(
 }
 
 const ANAPHORA_RE =
-  /\b(that project|this project|the project|that email|the email|that message|that task|that file|that video|continue what we discussed|what we talked about|previous|yesterday|earlier|it|them|those)\b/i;
+  /\b(that project|this project|the project|that email|the email|remember the email|that message|that task|that file|that video|continue what we discussed|what we talked about|what did i just tell you|just told you|just said|continue that|second option|first option|third option|last option|approach we decided|a few messages ago|we agreed|previous|yesterday|earlier|it|them|those)\b/i;
 
 /**
  * Expands the retrieval query with key entities from recent turns when the user

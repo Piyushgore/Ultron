@@ -113,11 +113,25 @@ export default function CommsPage() {
   };
 
   const handleSendReply = async (item: CommsItem) => {
-    if (item.channel === "voice_call") return;
+    if (item.channel === "voice_call" || sendingId === item.id) return;
     const text = (draftEdits[item.id] ?? item.draftReply ?? "").trim();
     if (!text) return;
 
-    const recipient = item.threadId || item.from;
+    const recipient =
+      item.channel === "gmail"
+        ? (item.from || "").trim()
+        : (item.threadId || item.from || "").trim();
+
+    if (
+      !recipient ||
+      (item.channel === "gmail" && !/@/.test(recipient))
+    ) {
+      setError(
+        "Cannot send Gmail reply: original sender email address is missing or invalid."
+      );
+      return;
+    }
+
     setSendingId(item.id);
     setError(null);
     setNotice(null);
@@ -128,9 +142,15 @@ export default function CommsPage() {
         body: JSON.stringify({
           channel: item.channel,
           to: recipient,
-          subject: item.subject ? `Re: ${item.subject}` : undefined,
+          subject: item.subject
+            ? /^re:/i.test(item.subject)
+              ? item.subject
+              : `Re: ${item.subject}`
+            : undefined,
           body: text,
           threadId: item.threadId,
+          inReplyTo: item.inReplyTo,
+          references: item.references,
           commsItemId: item.id,
         }),
       });

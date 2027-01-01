@@ -6,6 +6,7 @@ import {
 } from "../lib/server/ai/context-engine";
 import { buildDefaultCapabilitySnapshot } from "../lib/server/ai/identity-protocol";
 import { runUltronOrchestrator } from "../lib/server/ai/orchestrator";
+import { handleChatPost } from "../app/api/chat/route";
 import type { MemoryItem } from "../lib/types";
 
 function makeCaps() {
@@ -274,4 +275,66 @@ test("Intelligence Eval Suite: 10 scenarios (context, memory, multi-step plannin
   assert.match(longHistorySeen, /zero INR/i);
   assert.match(longRes.reply, /Sir/);
   assert.ok(latencies[0] >= 0);
+
+  // 11: Phase 3 short-term reference resolution patterns
+  const phase3Prompts = [
+    "What did I just tell you?",
+    "Continue that.",
+    "What was the second option?",
+    "Remember the email we were discussing?",
+    "Use the approach we decided earlier.",
+    "What did we agree on a few messages ago?",
+  ];
+  for (const prompt of phase3Prompts) {
+    const resolved = resolveContextWithReferences(
+      BASE_MEMORIES,
+      [
+        { role: "user", content: "Option 1 is SQLite. Option 2 is Redis for EMPOWERLIFE4U." },
+        { role: "assistant", content: "Noted, Sir. Option 2 uses Redis." },
+      ],
+      prompt
+    );
+    assert.equal(
+      resolved.usedReferenceResolution,
+      true,
+      `Expected reference resolution for: ${prompt}`
+    );
+  }
+
+  // 12: Server vault chat_history fallback when client sends empty history (e.g. post-navigation/refresh)
+  let receivedVaultHistory: Array<{ role: string; content: string }> = [];
+  const chatReq = new Request("http://localhost/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: "What was the second option we agreed on?",
+      history: [],
+      memories: BASE_MEMORIES,
+    }),
+  });
+  const chatRes = await handleChatPost(chatReq, {
+    capabilitiesOverride: makeCaps(),
+    getGoogleAuth: async () => ({ session: null, accessToken: null }),
+    readVaultComms: async () => [],
+    readChatHistory: async () => [
+      { id: "ultron-welcome", role: "assistant", content: "Welcome" },
+      { id: "u1", role: "user", content: "Option 1 is polling, Option 2 is webhooks." },
+      { id: "a1", role: "assistant", content: "Understood, Sir." },
+    ],
+    generateReply: async (input) => {
+      receivedVaultHistory = input.history;
+      return {
+        reply: "The second option was webhooks, Sir.",
+        spokenReply: "The second option was webhooks, Sir.",
+        memoriesToSave: [],
+        calendarProposal: null,
+        commsProposal: null,
+        callProposal: null,
+        computerProposal: null,
+      };
+    },
+  });
+  assert.equal(chatRes.status, 200);
+  assert.equal(receivedVaultHistory.length, 2);
+  assert.match(receivedVaultHistory[0].content, /Option 2 is webhooks/);
 });

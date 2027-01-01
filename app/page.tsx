@@ -107,6 +107,7 @@ export default function HomePage() {
   const isThinkingRef = useRef<boolean>(isThinking);
   const chatHydratedRef = useRef<boolean>(false);
   const inFlightComputerRef = useRef<Set<string>>(new Set());
+  const sendingCommsIdsRef = useRef<Set<string>>(new Set());
   const bootInitStartedRef = useRef<boolean>(false);
   const bootTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -199,7 +200,20 @@ export default function HomePage() {
       .then((res) => {
         if (!active) return;
         if (res && Array.isArray(res.messages) && res.messages.length > 0) {
-          setMessages([WELCOME_MESSAGE, ...res.messages]);
+          setMessages((prev) => {
+            const merged = new Map<string, ChatMessage>();
+            for (const msg of res.messages as ChatMessage[]) {
+              if (msg?.id && msg.id !== "ultron-welcome") {
+                merged.set(msg.id, msg);
+              }
+            }
+            for (const msg of prev) {
+              if (msg?.id && msg.id !== "ultron-welcome") {
+                merged.set(msg.id, msg);
+              }
+            }
+            return [WELCOME_MESSAGE, ...Array.from(merged.values())];
+          });
         }
         chatHydratedRef.current = true;
       })
@@ -399,7 +413,7 @@ export default function HomePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message: trimmed,
-            history: priorMessages.slice(-10).map((m) => ({
+            history: priorMessages.slice(-30).map((m) => ({
               role: m.role,
               content: m.content,
             })),
@@ -603,6 +617,10 @@ export default function HomePage() {
     messageId: string,
     proposal: CommsReplyProposal
   ) => {
+    if (sendingCommsIdsRef.current.has(messageId)) {
+      return;
+    }
+    sendingCommsIdsRef.current.add(messageId);
     try {
       const res = await fetch("/api/comms/send", {
         method: "POST",
@@ -634,6 +652,8 @@ export default function HomePage() {
           timestamp: new Date().toISOString(),
         },
       ]);
+    } finally {
+      sendingCommsIdsRef.current.delete(messageId);
     }
   };
 

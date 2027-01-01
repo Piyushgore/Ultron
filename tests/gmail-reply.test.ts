@@ -5,6 +5,10 @@ import {
   normalizeGmailToHeader,
   sendGmailReply,
 } from "../lib/server/google-apis";
+import {
+  sanitizeEmailDraftBody,
+  validateCommsDraftPayload,
+} from "../lib/server/ai/validation";
 
 test("Gmail To header normalizer handles display names with commas, quotes, multiple recipients, and rejects malformed", () => {
   assert.deepEqual(
@@ -65,4 +69,25 @@ test("sendGmailReply builds clean To, Re: subject, In-Reply-To, References, and 
       }),
     /Invalid or missing recipient email address/
   );
+});
+
+test("sanitizeEmailDraftBody strips conversational preambles and markdown wrappers while preserving genuine email greetings", () => {
+  assert.equal(
+    sanitizeEmailDraftBody(
+      "Sure, here is the concise draft made by me:\n\nHi John,\n\nI will send the updated deck by 5 PM.\n\nBest,\nPiyush"
+    ),
+    "Hi John,\n\nI will send the updated deck by 5 PM.\n\nBest,\nPiyush"
+  );
+
+  assert.equal(
+    sanitizeEmailDraftBody(
+      "Here's a polite email draft:\n```text\nDear Sir,\n\nThank you for confirming the schedule.\n```"
+    ),
+    "Dear Sir,\n\nThank you for confirming the schedule."
+  );
+
+  const structured = validateCommsDraftPayload({
+    body: 'Certainly, here is your reply:\n\n"Hi Team,\n\nApproved for Friday."',
+  });
+  assert.equal(structured.body, "Hi Team,\n\nApproved for Friday.");
 });

@@ -574,3 +574,23 @@ export const GROQ_OUTBOUND_CALL_SCHEMA: GroqJsonSchemaSpec = {
     },
   },
 };
+
+export const GEMINI_COMMS_DRAFT_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    body: { type: Type.STRING },
+  },
+  required: ["body"],
+};
+
+export const GROQ_COMMS_DRAFT_SCHEMA: GroqJsonSchemaSpec = {
+  name: "ultron_comms_reply_draft",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["body"],
+    properties: {
+      body: { type: "string" },
+    },
+  },
+};

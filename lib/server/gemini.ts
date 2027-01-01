@@ -22,12 +22,14 @@ import { routeStructuredTask, routeTextTask } from "@/lib/server/ai/router";
 import {
   GEMINI_BULK_MEMORIES_SCHEMA,
   GEMINI_CHAT_SCHEMA,
+  GEMINI_COMMS_DRAFT_SCHEMA,
   GEMINI_MEETING_SCHEMA,
   GEMINI_OUTBOUND_CALL_SCHEMA,
   GEMINI_VOICE_CALL_SCHEMA,
   GEMINI_YOUTUBE_SCHEMA,
   GROQ_BULK_MEMORIES_SCHEMA,
   GROQ_CHAT_SCHEMA,
+  GROQ_COMMS_DRAFT_SCHEMA,
   GROQ_MEETING_SCHEMA,
   GROQ_OUTBOUND_CALL_SCHEMA,
   GROQ_VOICE_CALL_SCHEMA,
@@ -36,6 +38,7 @@ import {
 import {
   validateBulkMemoriesPayload,
   validateChatReplyPayload,
+  validateCommsDraftPayload,
   validateMeetingSummaryPayload,
   validateOutboundCallPayload,
   validateVoiceCallPayload,
@@ -590,19 +593,27 @@ export async function generateCommsReplyDraft(params: {
   instruction?: string;
   memories: MemoryItem[];
 }): Promise<string> {
-  const result = await routeTextTask({
-    taskName: "comms_reply_draft",
-    prompt: `Draft a concise, polite, effective reply on behalf of Piyush (Boss) for this ${params.item.channel} message.
-FROM: ${params.item.from}
-${params.item.subject ? `SUBJECT: ${params.item.subject}\n` : ""}MESSAGE:
-${params.item.body}
+  const composerRules = params.memories
+    .filter((m) => m.category === "rules")
+    .map((m) => `- ${m.content}`)
+    .join("\n");
 
-${params.instruction ? `BOSS INSTRUCTION: ${params.instruction}\n` : ""}Return ONLY the ready-to-send reply text with no surrounding quotes or markdown wrappers.`,
-    systemInstruction: buildUltronSystemInstruction(params.memories),
+  const result = await routeStructuredTask({
+    taskName: "comms_reply_draft",
+    prompt: `Write a concise, polite, ready-to-send ${params.item.channel} reply on behalf of Piyush.
+FROM: ${params.item.from}
+${params.item.subject ? `SUBJECT: ${params.item.subject}\n` : ""}ORIGINAL MESSAGE:
+${params.item.body}
+${params.instruction ? `\nUSER INSTRUCTION: ${params.instruction}\n` : ""}
+Put ONLY the final message body inside JSON field "body". Do NOT include any conversational intro like "Sure, here is the draft", explanations, or markdown wrappers.`,
+    systemInstruction: `You are composing an outgoing ${params.item.channel} reply on behalf of Piyush. Return strictly the structured JSON object with field "body" containing only the email/message text itself — no assistant preamble, commentary, or markdown fences.${composerRules ? `\nUSER RULES:\n${composerRules}` : ""}`,
+    groqSchema: GROQ_COMMS_DRAFT_SCHEMA,
+    geminiSchema: GEMINI_COMMS_DRAFT_SCHEMA,
+    validator: validateCommsDraftPayload,
     preferFast: false,
   });
 
-  return result.data;
+  return result.data.body;
 }
 
 export async function generateVoiceCallResponse(params: {

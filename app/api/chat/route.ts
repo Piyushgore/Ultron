@@ -7,6 +7,7 @@ import {
   type UltronCapabilitySnapshot,
 } from "@/lib/server/ai/identity-protocol";
 import { readCommsVault } from "@/lib/server/comms-vault";
+import { readEncryptedVaultKey } from "@/lib/server/vault-store";
 import { issueProposalToken } from "@/lib/server/computer/approval";
 import { getComputerSystemStatus } from "@/lib/server/computer/queue";
 import { mergeOrUpdateMemories } from "@/lib/server/ai/context-engine";
@@ -88,6 +89,7 @@ export async function handleChatPost(
     orchestrate?: typeof runUltronOrchestrator;
     getGoogleAuth?: typeof getValidGoogleAccessToken;
     readVaultComms?: typeof readCommsVault;
+    readChatHistory?: () => Promise<Array<{ id?: string; role: "user" | "assistant"; content: string }> | null>;
     getStudioContext?: () => Promise<string>;
   }
 ) {
@@ -95,7 +97,7 @@ export async function handleChatPost(
   try {
     const body = await request.json();
     const message = String(body?.message || "").trim();
-    const history = Array.isArray(body?.history) ? body.history : [];
+    const clientHistory = Array.isArray(body?.history) ? body.history : [];
     const hasClientMemories = Array.isArray(body?.memories);
     const clientMemories = hasClientMemories
       ? (body.memories as MemoryItem[])
@@ -135,6 +137,7 @@ export async function handleChatPost(
       computerStatusRes,
       studioContext,
       webContext,
+      vaultHistory,
     ] = await Promise.all([
       hasClientMemories
         ? Promise.resolve(null)
@@ -172,7 +175,35 @@ export async function handleChatPost(
             null
           )
         : Promise.resolve(null),
+      clientHistory.length === 0
+        ? withBoundedTimeout(
+            (deps?.readChatHistory ||
+              (() =>
+                readEncryptedVaultKey<
+                  Array<{ id?: string; role: "user" | "assistant"; content: string }>
+                >("chat_history")))(),
+            1500,
+            null
+          )
+        : Promise.resolve(null),
     ]);
+
+    const history =
+      clientHistory.length > 0
+        ? clientHistory
+        : Array.isArray(vaultHistory)
+          ? vaultHistory
+              .filter(
+                (m) =>
+                  m &&
+                  m.id !== "ultron-welcome" &&
+                  (m.role === "user" || m.role === "assistant") &&
+                  typeof m.content === "string" &&
+                  m.content.trim().length > 0
+              )
+              .slice(-30)
+              .map((m) => ({ role: m.role, content: m.content }))
+          : [];
 
     const baseMemories = hasClientMemories
       ? clientMemories

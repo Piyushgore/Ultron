@@ -506,3 +506,57 @@ export function validateOutboundCallPayload(raw: unknown): {
     endCall: Boolean(raw.endCall),
   };
 }
+
+/**
+ * Strips accidental markdown fences, surrounding quotes, and assistant meta-preambles
+ * while preserving genuine email greetings ("Hi John,", "Dear Sir,", etc.).
+ */
+export function sanitizeEmailDraftBody(raw: string): string {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+
+  const preambleLineRe =
+    /^(?:sure|certainly|of course|here(?:'s| is)|below is|i(?:'ve| have) (?:drafted|prepared|written)|draft(?:ed)?(?: reply| email)?)(?:[^.!?\n]{0,100}):\s*$/i;
+
+  for (let pass = 0; pass < 2; pass++) {
+    const lines = text.split(/\r?\n/);
+    while (lines.length > 1 && preambleLineRe.test(lines[0].trim())) {
+      lines.shift();
+      while (lines.length > 0 && lines[0].trim() === "") {
+        lines.shift();
+      }
+    }
+    text = lines.join("\n").trim();
+
+    // Strip surrounding triple-backtick markdown fences if present
+    const fenceMatch = text.match(/^```(?:\w+)?\s*\n([\s\S]*?)\n```$/);
+    if (fenceMatch) {
+      text = fenceMatch[1].trim();
+    }
+
+    // Strip wrapping quotes around the entire draft
+    if (
+      (text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("'") && text.endsWith("'"))
+    ) {
+      text = text.slice(1, -1).trim();
+    }
+  }
+
+  return text;
+}
+
+export function validateCommsDraftPayload(raw: unknown): { body: string } {
+  if (!isPlainObject(raw)) {
+    throw new Error("Invalid comms draft payload.");
+  }
+  const rawBody = asNonEmptyString(raw.body);
+  if (!rawBody) {
+    throw new Error("Invalid comms draft payload: missing body.");
+  }
+  const body = sanitizeEmailDraftBody(rawBody);
+  if (!body) {
+    throw new Error("Invalid comms draft payload: empty body after sanitization.");
+  }
+  return { body };
+}

@@ -1,5 +1,6 @@
 import type { UltronCapabilitySnapshot } from "@/lib/server/ai/identity-protocol";
 import { selectRelevantMemories } from "@/lib/server/ai/context-engine";
+import { sanitizeEmailDraftBody } from "@/lib/server/ai/validation";
 import { readCommsVault } from "@/lib/server/comms-vault";
 import {
   fetchRecentGmailMessages,
@@ -506,7 +507,8 @@ export const ULTRON_TOOL_REGISTRY: Record<string, UltronToolDefinition> = {
       const obj = asRecord(raw);
       const channel = String(obj.channel || "").trim() as Exclude<CommsChannel, "voice_call">;
       const rawTo = typeof obj.to === "string" ? obj.to.trim() : "";
-      const body = typeof obj.body === "string" ? obj.body.trim() : "";
+      const rawBody = typeof obj.body === "string" ? obj.body.trim() : "";
+      const body = channel === "gmail" ? sanitizeEmailDraftBody(rawBody) : rawBody;
       if (!VALID_COMMS_CHANNELS.has(channel) || !rawTo || !body) {
         return { ok: false, error: "Valid channel, to, and body are required." };
       }
