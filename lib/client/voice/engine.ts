@@ -1,3 +1,4 @@
+import { attachAudioElementMeter, type ActiveAudioMeter } from "./audio-meter";
 import {
   isKokoroWebSupported,
   synthesizeKokoroWebBlob,
@@ -1028,9 +1029,13 @@ export class UltronVoiceEngine {
 
         await new Promise<void>((resolve, reject) => {
           let settled = false;
+          let outputMeter: ActiveAudioMeter | null = null;
           const settle = (err?: unknown) => {
             if (settled) return;
             settled = true;
+            outputMeter?.stop();
+            outputMeter = null;
+            this.emit({ outputAudioLevel: 0, outputWaveformBars: [] });
             audio.onplay = null;
             audio.onended = null;
             audio.onerror = null;
@@ -1039,6 +1044,9 @@ export class UltronVoiceEngine {
           };
 
           const onAbort = () => {
+            outputMeter?.stop();
+            outputMeter = null;
+            this.emit({ outputAudioLevel: 0, outputWaveformBars: [] });
             try {
               audio.pause();
             } catch {
@@ -1054,6 +1062,20 @@ export class UltronVoiceEngine {
           controller.signal.addEventListener("abort", onAbort, { once: true });
 
           audio.onplay = () => {
+            if (
+              typeof HTMLAudioElement !== "undefined" &&
+              audio instanceof HTMLAudioElement
+            ) {
+              outputMeter?.stop();
+              outputMeter = attachAudioElementMeter(audio, (sample) => {
+                if (!settled && !this.disposed) {
+                  this.emit({
+                    outputAudioLevel: sample.rms,
+                    outputWaveformBars: sample.bars,
+                  });
+                }
+              });
+            }
             if (
               !bargeInStarted &&
               !this.disposed &&

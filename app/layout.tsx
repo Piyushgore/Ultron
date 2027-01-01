@@ -1,11 +1,30 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, JetBrains_Mono, Orbitron } from "next/font/google";
+import {
+  Chakra_Petch,
+  Inter,
+  JetBrains_Mono,
+  Orbitron,
+  Saira_Semi_Condensed,
+} from "next/font/google";
 import { AuthGate } from "@/components/AuthGate";
+import { HudThemeProvider } from "@/components/HudThemeProvider";
 import "./globals.css";
 
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
+});
+
+const chakraPetch = Chakra_Petch({
+  variable: "--font-chakra-petch",
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+});
+
+const saira = Saira_Semi_Condensed({
+  variable: "--font-saira",
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
 });
 
 const jetbrainsMono = JetBrains_Mono({
@@ -39,7 +58,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#ff3046",
+  themeColor: "#00e5ff",
   colorScheme: "dark",
   width: "device-width",
   initialScale: 1,
@@ -54,10 +73,12 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${jetbrainsMono.variable} ${orbitron.variable} dark h-full antialiased`}
+      className={`${inter.variable} ${chakraPetch.variable} ${saira.variable} ${jetbrainsMono.variable} ${orbitron.variable} dark h-full antialiased`}
     >
-      <body className="ultron-grid-bg min-h-full bg-[#030306] text-[#f4f4f8] font-sans selection:bg-[#ff3046]/30 selection:text-white">
-        <AuthGate>{children}</AuthGate>
+      <body className="ultron-grid-bg min-h-full bg-[#03060c] text-[#f4f4f8] font-sans selection:bg-cyan-400/30 selection:text-white">
+        <HudThemeProvider>
+          <AuthGate>{children}</AuthGate>
+        </HudThemeProvider>
       </body>
     </html>
   );

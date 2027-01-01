@@ -15,6 +15,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentStatusCard } from "@/components/AgentStatusCard";
 import { BootSequenceOverlay } from "@/components/BootSequenceOverlay";
+import { HudThemeControls } from "@/components/HudThemeControls";
+import { useHudTheme } from "@/components/HudThemeProvider";
 import { MeetingModeModal } from "@/components/MeetingModeModal";
 import { MessageRenderer } from "@/components/MessageRenderer";
 import { MorningBriefModal } from "@/components/MorningBriefModal";
@@ -25,7 +27,10 @@ import {
   PushToTalkComposerControls,
   VoiceStatusBar,
 } from "@/components/VoiceControls";
+import { classifyHeavyOperation, type HeavyOperationMetadata } from "@/lib/client/ai/heavy-op";
+import { attachStreamAudioMeter, type AudioLevelSample } from "@/lib/client/voice/audio-meter";
 import { shouldSpeakForTurn } from "@/lib/client/voice/speech-gate";
+import type { AiProviderMode } from "@/lib/server/ai/router";
 import {
   type BootReadinessReport,
   createCheckingBootReport,
@@ -108,6 +113,19 @@ export default function HomePage() {
   const chatHydratedRef = useRef<boolean>(false);
   const inFlightComputerRef = useRef<Set<string>>(new Set());
   const sendingCommsIdsRef = useRef<Set<string>>(new Set());
+  const shouldAutoScrollRef = useRef<boolean>(false);
+  const { setHeavyOperation } = useHudTheme();
+  const [providerMode, setProviderMode] = useState<AiProviderMode>("groq_primary");
+  const [heavyOp, setHeavyOp] = useState<HeavyOperationMetadata>({
+    isHeavy: false,
+    kind: "none",
+    label: null,
+  });
+  const [completedPulse, setCompletedPulse] = useState<boolean>(false);
+  const [audioSample, setAudioSample] = useState<AudioLevelSample>({
+    rms: 0,
+    bars: [],
+  });
   const bootInitStartedRef = useRef<boolean>(false);
   const bootTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -291,7 +309,40 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    try {
+      const savedMode = window.localStorage.getItem("ultron_ai_provider_mode_v1");
+      if (
+        savedMode === "groq_primary" ||
+        savedMode === "gemini_primary" ||
+        savedMode === "groq_only" ||
+        savedMode === "gemini_only"
+      ) {
+        setProviderMode(savedMode);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeProviderMode = useCallback((mode: AiProviderMode) => {
+    setProviderMode(mode);
+    try {
+      window.localStorage.setItem("ultron_ai_provider_mode_v1", mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    setHeavyOperation(heavyOp.isHeavy);
+  }, [heavyOp.isHeavy, setHeavyOperation]);
+
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current) return;
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (!isThinking) {
+      shouldAutoScrollRef.current = false;
+    }
   }, [messages, isThinking]);
 
   useEffect(() => {
@@ -402,8 +453,15 @@ export default function HomePage() {
       const nextHistory = [...messagesRef.current, userMsg];
       setMessages(nextHistory);
       setInputText("");
+      shouldAutoScrollRef.current = true;
       setAttachedDoc(null);
       setDocError(null);
+      setCompletedPulse(false);
+      const initialHeavy = classifyHeavyOperation({
+        message: trimmed,
+        docMimeType: doc?.mimeType,
+      });
+      setHeavyOp(initialHeavy);
       isThinkingRef.current = true;
       setIsThinking(true);
 
@@ -413,6 +471,7 @@ export default function HomePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             message: trimmed,
+            providerMode,
             history: priorMessages.slice(-30).map((m) => ({
               role: m.role,
               content: m.content,
@@ -506,9 +565,18 @@ export default function HomePage() {
       } finally {
         isThinkingRef.current = false;
         setIsThinking(false);
+        setHeavyOp({ isHeavy: false, kind: "none", label: null });
+        setCompletedPulse(true);
+        window.setTimeout(() => setCompletedPulse(false), 1800);
       }
     },
-    [attachedDoc, stopVoiceSpeaking, speakVoiceResponse, notifyVoiceChatFailed]
+    [
+      attachedDoc,
+      providerMode,
+      stopVoiceSpeaking,
+      speakVoiceResponse,
+      notifyVoiceChatFailed,
+    ]
   );
 
   useEffect(() => {
@@ -965,23 +1033,83 @@ export default function HomePage() {
     persistMemories(updated);
   };
 
-  const coreState: CoreState = meetingOpen
-    ? "meeting"
-    : voice.snapshot.state === "LISTENING"
-      ? "listening"
-      : isThinking || voice.snapshot.state === "PROCESSING"
-        ? "thinking"
-        : isSpeaking
-          ? "speaking"
-          : voice.snapshot.continuousActive
-            ? "wake_standby"
-            : "idle";
+  useEffect(() => {
+    if (voice.snapshot.state !== "LISTENING" && voice.snapshot.state !== "SPEAKING") {
+      setAudioSample({ rms: 0, bars: [] });
+      return;
+    }
 
-  const activeAudioLevel = isSpeaking
-    ? 0.45
-    : voice.snapshot.state === "LISTENING"
-      ? 0.35
-      : 0;
+    if (
+      voice.snapshot.state === "LISTENING" &&
+      voice.snapshot.micPermission === "granted" &&
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices?.getUserMedia
+    ) {
+      let active = true;
+      let meter: { stop: () => void } | null = null;
+      let streamRef: MediaStream | null = null;
+      navigator.mediaDevices
+        .getUserMedia({ audio: true, video: false })
+        .then((stream) => {
+          if (!active) {
+            for (const t of stream.getTracks()) t.stop();
+            return;
+          }
+          streamRef = stream;
+          meter = attachStreamAudioMeter(stream, (sample) => {
+            if (active) setAudioSample(sample);
+          });
+        })
+        .catch(() => {
+          if (active) setAudioSample({ rms: 0, bars: [] });
+        });
+      return () => {
+        active = false;
+        meter?.stop();
+        if (streamRef) {
+          for (const t of streamRef.getTracks()) t.stop();
+        }
+      };
+    }
+
+    return () => {
+      setAudioSample({ rms: 0, bars: [] });
+    };
+  }, [voice.snapshot.state, voice.snapshot.micPermission]);
+
+  const coreState: CoreState = heavyOp.isHeavy
+    ? "heavy"
+    : meetingOpen
+      ? "meeting"
+      : voice.snapshot.state === "LISTENING"
+        ? "listening"
+        : isScanningDoc
+          ? "executing"
+          : isThinking || voice.snapshot.state === "PROCESSING"
+            ? "thinking"
+            : isSpeaking
+              ? "speaking"
+              : apiBanner || docError || voice.snapshot.state === "ERROR"
+                ? "warning"
+                : completedPulse
+                  ? "completed"
+                  : voice.snapshot.continuousActive
+                    ? "wake_standby"
+                    : "idle";
+
+  const activeAudioLevel =
+    coreState === "speaking"
+      ? voice.snapshot.outputAudioLevel ?? 0
+      : coreState === "listening"
+        ? audioSample.rms
+        : 0;
+
+  const activeWaveformBars =
+    coreState === "speaking"
+      ? voice.snapshot.outputWaveformBars
+      : coreState === "listening"
+        ? audioSample.bars
+        : undefined;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -1035,10 +1163,12 @@ export default function HomePage() {
                     : "flex flex-col"
                 }
               >
-                <section className="relative rounded-3xl border border-[#ff3046]/25 bg-[#06060b]/80 px-4 py-4 shadow-[0_0_60px_rgba(255,48,70,0.08)] backdrop-blur-md">
+                <section className="hud-panel relative rounded-3xl px-4 py-4">
                   <UltronCore
                     state={coreState}
                     audioLevel={activeAudioLevel}
+                    waveformBars={activeWaveformBars}
+                    activityLabel={heavyOp.label}
                     interimTranscript={voice.snapshot.interimTranscript}
                     speechSupported={
                       voice.snapshot.capabilities.recognitionSupported
@@ -1046,6 +1176,10 @@ export default function HomePage() {
                     compact={chatStarted}
                     onMicToggle={handleMicToggle}
                     onStopSpeaking={voice.stopSpeaking}
+                  />
+                  <HudThemeControls
+                    providerMode={providerMode}
+                    onChangeProviderMode={handleChangeProviderMode}
                   />
 
                   <VoiceStatusBar

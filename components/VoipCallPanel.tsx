@@ -14,7 +14,12 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { UltronVoipClient, type VoipClientSnapshot } from "@/lib/client/voip/call-client";
+import {
+  DEFAULT_VOIP_SNAPSHOT,
+  getSharedVoipClient,
+  type UltronVoipClient,
+  type VoipClientSnapshot,
+} from "@/lib/client/voip/call-client";
 import { useVoiceEngine } from "@/lib/client/voice/use-voice-engine";
 import type { VoipServerStatus } from "@/lib/server/voip/types";
 
@@ -27,17 +32,7 @@ export function VoipCallPanel() {
   >([]);
 
   const clientRef = useRef<UltronVoipClient | null>(null);
-  const [snap, setSnap] = useState<VoipClientSnapshot>({
-    wsConnected: false,
-    callState: "idle",
-    activeCall: null,
-    micMuted: false,
-    speakerEnabled: true,
-    audioPlaybackBlocked: false,
-    lastError: null,
-    reconnectAttempts: 0,
-    lastTranscript: null,
-  });
+  const [snap, setSnap] = useState<VoipClientSnapshot>(DEFAULT_VOIP_SNAPSHOT);
 
   const noopSubmit = useCallback(() => undefined, []);
   const voice = useVoiceEngine({
@@ -93,7 +88,7 @@ export function VoipCallPanel() {
   }, []);
 
   useEffect(() => {
-    const client = new UltronVoipClient();
+    const client = getSharedVoipClient();
     clientRef.current = client;
     const unsub = client.subscribe(setSnap);
     void refreshServerStatus();
@@ -101,7 +96,6 @@ export function VoipCallPanel() {
 
     return () => {
       unsub();
-      client.dispose();
       clientRef.current = null;
     };
   }, [refreshServerStatus]);

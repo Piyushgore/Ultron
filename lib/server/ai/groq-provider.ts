@@ -356,7 +356,9 @@ export async function callGroqToolTurn(params: {
         body: JSON.stringify({
           model,
           messages: params.messages,
-          ...(groqTools.length > 0 ? { tools: groqTools, tool_choice: "auto" } : {}),
+          ...(groqTools.length > 0
+            ? { tools: groqTools, tool_choice: "auto", parallel_tool_calls: false }
+            : {}),
           temperature: params.temperature ?? 0.35,
           max_completion_tokens: params.maxTokens ?? 2048,
         }),

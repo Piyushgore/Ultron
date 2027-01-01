@@ -31,10 +31,12 @@ export class UltronWebRtcHostPeer {
     this.onIceCandidate = params.onIceCandidate;
     this.onConnectionState = params.onConnectionState;
     this.onUtterance = params.onUtterance;
+    this.onBargeIn = params.onBargeIn;
     this.closed = false;
     this.remoteDescriptionSet = false;
     this.pendingIceCandidates = [];
     this.isPlayingAudio = false;
+    this.bargeInFrames = 0;
     this.playbackTimer = null;
     this.firstRtpLogged = false;
     this.lastConnectionState = null;
@@ -82,7 +84,32 @@ export class UltronWebRtcHostPeer {
       if (!track || track.kind !== "audio") return;
       logVoip("webrtc.ontrack", { callId: this.callId, kind: track.kind });
       track.onReceiveRtp.subscribe((rtp) => {
-        if (this.closed || this.isPlayingAudio) return;
+        if (this.closed) return;
+        if (this.isPlayingAudio) {
+          // Detect genuine user speech energy during playback for full-duplex barge-in
+          const payload = rtp.payload;
+          if (payload && payload.length > 0) {
+            let energySum = 0;
+            for (let i = 0; i < payload.length; i++) {
+              // Invert PCMU magnitude (0xFF is silence, 0x80/0x00 is peak)
+              const mag = 127 - (payload[i] & 0x7f);
+              energySum += mag;
+            }
+            const avgMag = energySum / payload.length;
+            if (avgMag > 34) {
+              this.bargeInFrames += 1;
+              if (this.bargeInFrames >= 6) {
+                this.bargeInFrames = 0;
+                this.stopPlayback();
+                logVoip("webrtc.barge_in_detected", { callId: this.callId, avgMag });
+                this.onBargeIn?.();
+              }
+            } else {
+              this.bargeInFrames = Math.max(0, this.bargeInFrames - 1);
+            }
+          }
+          if (this.isPlayingAudio) return;
+        }
         if (!this.firstRtpLogged) {
           this.firstRtpLogged = true;
           logVoip("webrtc.first_rtp_received", {

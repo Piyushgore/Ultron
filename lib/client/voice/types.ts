@@ -62,6 +62,8 @@ export interface VoiceEngineSnapshot {
   activeTtsProvider: TtsProviderId | null;
   activeTtsVoiceLabel: string;
   ttsAvailabilityReason: string | null;
+  outputAudioLevel?: number;
+  outputWaveformBars?: number[];
   settings: VoiceSettings;
 }
 

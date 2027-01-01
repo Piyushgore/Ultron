@@ -1,6 +1,9 @@
 "use client";
 
+import { attachStreamAudioMeter, type ActiveAudioMeter } from "@/lib/client/voice/audio-meter";
 import type { VoipCallSession, VoipCallState } from "@/lib/server/voip/types";
+
+export type VoipConnectionQuality = "unknown" | "excellent" | "good" | "fair" | "poor";
 
 export interface VoipClientSnapshot {
   wsConnected: boolean;
@@ -12,7 +15,35 @@ export interface VoipClientSnapshot {
   lastError: string | null;
   reconnectAttempts: number;
   lastTranscript: { callId: string; transcript: string; reply: string } | null;
+  micLevel: number;
+  remoteLevel: number;
+  remoteBars: number[];
+  ultronSpeaking: boolean;
+  rttMs: number | null;
+  connectionQuality: VoipConnectionQuality;
+  callDurationSec: number;
+  callResult: string | null;
 }
+
+export const DEFAULT_VOIP_SNAPSHOT: VoipClientSnapshot = {
+  wsConnected: false,
+  callState: "idle",
+  activeCall: null,
+  micMuted: false,
+  speakerEnabled: true,
+  audioPlaybackBlocked: false,
+  lastError: null,
+  reconnectAttempts: 0,
+  lastTranscript: null,
+  micLevel: 0,
+  remoteLevel: 0,
+  remoteBars: [],
+  ultronSpeaking: false,
+  rttMs: null,
+  connectionQuality: "unknown",
+  callDurationSec: 0,
+  callResult: null,
+};
 
 export function resolveRemoteAudioStream(
   streams: readonly MediaStream[] | undefined,
@@ -29,21 +60,17 @@ export class UltronVoipClient {
   private pc: RTCPeerConnection | null = null;
   private localStream: MediaStream | null = null;
   private remoteAudio: HTMLAudioElement | null = null;
+  private localMeter: ActiveAudioMeter | null = null;
+  private remoteMeter: ActiveAudioMeter | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private durationTimer: ReturnType<typeof setInterval> | null = null;
+  private connectedAtMs: number | null = null;
+  private bargeInHighFrames = 0;
   private listeners = new Set<(snap: VoipClientSnapshot) => void>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
-  private snapshot: VoipClientSnapshot = {
-    wsConnected: false,
-    callState: "idle",
-    activeCall: null,
-    micMuted: false,
-    speakerEnabled: true,
-    audioPlaybackBlocked: false,
-    lastError: null,
-    reconnectAttempts: 0,
-    lastTranscript: null,
-  };
+  private snapshot: VoipClientSnapshot = { ...DEFAULT_VOIP_SNAPSHOT };
 
   subscribe(fn: (snap: VoipClientSnapshot) => void): () => void {
     this.listeners.add(fn);
@@ -198,6 +225,28 @@ export class UltronVoipClient {
       for (const track of this.localStream.getAudioTracks()) {
         track.enabled = !this.snapshot.micMuted;
       }
+      this.localMeter?.stop();
+      this.localMeter = attachStreamAudioMeter(this.localStream, (sample) => {
+        if (this.disposed) return;
+        const micLevel = this.snapshot.micMuted ? 0 : sample.rms;
+        if (micLevel !== this.snapshot.micLevel) {
+          this.emit({ micLevel });
+        }
+        if (
+          this.snapshot.callState === "connected" &&
+          this.snapshot.ultronSpeaking &&
+          !this.snapshot.micMuted &&
+          micLevel > 0.16
+        ) {
+          this.bargeInHighFrames += 1;
+          if (this.bargeInHighFrames >= 8) {
+            this.bargeInHighFrames = 0;
+            this.interruptSpeaking();
+          }
+        } else {
+          this.bargeInHighFrames = 0;
+        }
+      });
     }
 
     if (this.pc) return this.pc;
@@ -226,6 +275,16 @@ export class UltronVoipClient {
         this.remoteAudio.srcObject = stream;
         this.remoteAudio.muted = !this.snapshot.speakerEnabled;
         this.remoteAudio.volume = 1;
+        this.remoteMeter?.stop();
+        this.remoteMeter = attachStreamAudioMeter(stream, (sample) => {
+          if (this.disposed) return;
+          const speaking = sample.rms > 0.02;
+          this.emit({
+            remoteLevel: sample.rms,
+            remoteBars: sample.bars,
+            ultronSpeaking: speaking,
+          });
+        });
         void (async () => {
           try {
             await this.remoteAudio?.play();
@@ -252,7 +311,9 @@ export class UltronVoipClient {
       if (this.disposed) return;
       if (rawState === "connected" || rawState === "completed") {
         if (this.snapshot.callState !== "connected") {
-          this.emit({ callState: "connected", lastError: null });
+          this.connectedAtMs = this.connectedAtMs ?? Date.now();
+          this.startTelemetry();
+          this.emit({ callState: "connected", lastError: null, callResult: null });
         }
       } else if (rawState === "disconnected") {
         if (this.snapshot.callState === "connected") {
@@ -265,6 +326,7 @@ export class UltronVoipClient {
         if (this.snapshot.callState !== "failed") {
           this.emit({
             callState: "failed",
+            callResult: "failed",
             lastError: "WebRTC audio connection failed.",
           });
         }
@@ -273,7 +335,7 @@ export class UltronVoipClient {
           this.snapshot.callState !== "ended" &&
           this.snapshot.callState !== "failed"
         ) {
-          this.emit({ callState: "ended" });
+          this.emit({ callState: "ended", callResult: "completed" });
         }
       }
     };
@@ -345,6 +407,15 @@ export class UltronVoipClient {
 
     if (msg.type === "call.error" && typeof msg.error === "string") {
       this.emit({ lastError: msg.error });
+      return;
+    }
+
+    if (msg.type === "call.interrupted") {
+      this.emit({
+        ultronSpeaking: false,
+        remoteLevel: 0,
+        remoteBars: [],
+      });
       return;
     }
 
@@ -469,7 +540,7 @@ export class UltronVoipClient {
     if (callId && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "call.reject", callId }));
     }
-    this.emit({ callState: "rejected" });
+    this.emit({ callState: "rejected", callResult: "declined" });
     this.cleanupMedia();
   }
 
@@ -478,8 +549,74 @@ export class UltronVoipClient {
     if (callId && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "call.hangup", callId }));
     }
-    this.emit({ callState: "ended" });
+    this.emit({ callState: "ended", callResult: "completed" });
     this.cleanupMedia();
+  }
+
+  interruptSpeaking(): void {
+    const callId = this.snapshot.activeCall?.callId;
+    if (callId && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "call.barge_in", callId }));
+    }
+    this.emit({
+      ultronSpeaking: false,
+      remoteLevel: 0,
+      remoteBars: [],
+    });
+  }
+
+  private startTelemetry(): void {
+    if (!this.durationTimer) {
+      this.durationTimer = setInterval(() => {
+        if (this.disposed || !this.connectedAtMs) return;
+        this.emit({
+          callDurationSec: Math.max(
+            0,
+            Math.round((Date.now() - this.connectedAtMs) / 1000)
+          ),
+        });
+      }, 1000);
+    }
+    if (!this.statsTimer) {
+      this.statsTimer = setInterval(() => {
+        if (this.disposed || !this.pc || typeof this.pc.getStats !== "function") {
+          return;
+        }
+        void this.pc
+          .getStats()
+          .then((stats) => {
+            let rttMs: number | null = null;
+            let packetsLost = 0;
+            stats.forEach((report) => {
+              if (
+                report.type === "candidate-pair" &&
+                report.state === "succeeded" &&
+                typeof report.currentRoundTripTime === "number"
+              ) {
+                rttMs = Math.round(report.currentRoundTripTime * 1000);
+              }
+              if (
+                report.type === "inbound-rtp" &&
+                typeof report.packetsLost === "number"
+              ) {
+                packetsLost += report.packetsLost;
+              }
+            });
+            const quality: VoipConnectionQuality =
+              rttMs === null
+                ? "unknown"
+                : rttMs <= 80 && packetsLost < 5
+                  ? "excellent"
+                  : rttMs <= 160 && packetsLost < 15
+                    ? "good"
+                    : rttMs <= 300
+                      ? "fair"
+                      : "poor";
+            this.emit({ rttMs, connectionQuality: quality });
+          })
+          .catch(() => undefined);
+      }, 2000);
+    }
   }
 
   setMicMuted(muted: boolean): void {
@@ -516,6 +653,20 @@ export class UltronVoipClient {
   }
 
   private cleanupMedia(): void {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.durationTimer) {
+      clearInterval(this.durationTimer);
+      this.durationTimer = null;
+    }
+    this.connectedAtMs = null;
+    this.bargeInHighFrames = 0;
+    this.localMeter?.stop();
+    this.localMeter = null;
+    this.remoteMeter?.stop();
+    this.remoteMeter = null;
     if (this.pc) {
       this.pc.close();
       this.pc = null;
@@ -529,6 +680,14 @@ export class UltronVoipClient {
     if (this.remoteAudio) {
       this.remoteAudio.srcObject = null;
     }
+    this.emit({
+      micLevel: 0,
+      remoteLevel: 0,
+      remoteBars: [],
+      ultronSpeaking: false,
+      rttMs: null,
+      connectionQuality: "unknown",
+    });
   }
 
   dispose(): void {
@@ -544,4 +703,13 @@ export class UltronVoipClient {
     }
     this.listeners.clear();
   }
+}
+
+let sharedVoipClient: UltronVoipClient | null = null;
+
+export function getSharedVoipClient(): UltronVoipClient {
+  if (!sharedVoipClient) {
+    sharedVoipClient = new UltronVoipClient();
+  }
+  return sharedVoipClient;
 }

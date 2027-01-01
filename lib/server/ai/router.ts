@@ -17,7 +17,14 @@ import {
 } from "@/lib/server/ai/types";
 import { parseJsonSafe } from "@/lib/server/ai/validation";
 
+export type AiProviderMode =
+  | "groq_primary"
+  | "gemini_primary"
+  | "groq_only"
+  | "gemini_only";
+
 export interface ProviderAvailability {
+  providerMode?: AiProviderMode;
   providerSetting?: AiProviderSetting;
   fallbackEnabled?: boolean;
   hasGroqKey?: boolean;
@@ -29,8 +36,6 @@ export function resolveProviderOrder(
   availability: ProviderAvailability = {}
 ): AiProviderName[] {
   const aiCfg = getAiProviderConfig();
-  const providerSetting = availability.providerSetting ?? aiCfg.provider;
-  const fallbackEnabled = availability.fallbackEnabled ?? aiCfg.fallbackEnabled;
   const hasGroqKey = availability.hasGroqKey ?? Boolean(getGroqConfig().apiKey);
   const hasGeminiKey = availability.hasGeminiKey ?? Boolean(getGeminiApiKey());
 
@@ -45,6 +50,23 @@ export function resolveProviderOrder(
     return ["gemini"];
   }
 
+  let providerSetting = availability.providerSetting ?? aiCfg.provider;
+  let fallbackEnabled = availability.fallbackEnabled ?? aiCfg.fallbackEnabled;
+
+  if (availability.providerMode === "groq_primary") {
+    providerSetting = "auto";
+    fallbackEnabled = true;
+  } else if (availability.providerMode === "gemini_primary") {
+    providerSetting = "gemini";
+    fallbackEnabled = true;
+  } else if (availability.providerMode === "groq_only") {
+    providerSetting = "groq";
+    fallbackEnabled = false;
+  } else if (availability.providerMode === "gemini_only") {
+    providerSetting = "gemini";
+    fallbackEnabled = false;
+  }
+
   const order: AiProviderName[] = [];
 
   if (providerSetting === "gemini") {
@@ -52,7 +74,9 @@ export function resolveProviderOrder(
     if (fallbackEnabled && hasGroqKey) order.push("groq");
   } else {
     if (hasGroqKey) order.push("groq");
-    if ((fallbackEnabled || !hasGroqKey) && hasGeminiKey) {
+    if (fallbackEnabled && hasGeminiKey) {
+      order.push("gemini");
+    } else if (!hasGroqKey && availability.providerMode !== "groq_only" && hasGeminiKey) {
       order.push("gemini");
     }
   }
@@ -62,7 +86,11 @@ export function resolveProviderOrder(
       provider: providerSetting === "gemini" ? "gemini" : "groq",
       retryable: false,
       message:
-        "No AI provider API key is configured. Set GROQ_API_KEY or GEMINI_API_KEY on the server.",
+        availability.providerMode === "groq_only"
+          ? "GROQ_API_KEY is required when provider mode is set to Groq Only."
+          : availability.providerMode === "gemini_only"
+            ? "GEMINI_API_KEY is required when provider mode is set to Gemini Only."
+            : "No AI provider API key is configured. Set GROQ_API_KEY or GEMINI_API_KEY on the server.",
     });
   }
 

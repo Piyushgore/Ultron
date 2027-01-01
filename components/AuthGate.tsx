@@ -2,6 +2,7 @@
 
 import { KeyRound, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { GlobalVoipCallConsole } from "@/components/GlobalVoipCallConsole";
 
 interface SessionState {
   loading: boolean;
@@ -155,5 +156,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      <GlobalVoipCallConsole />
+    </>
+  );
 }

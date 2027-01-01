@@ -925,6 +925,14 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
           continue;
         }
 
+        if (msg.type === "call.barge_in" && msg.callId) {
+          activeTurnEpoch += 1;
+          activeHostPeer?.stopPlayback();
+          broadcast({ type: "call.interrupted", callId: msg.callId });
+          logVoip("call.barge_in_ws", { callId: msg.callId });
+          continue;
+        }
+
         if (msg.type === "call.reject" && msg.callId) {
           clearOutboundRingTimer(msg.callId);
           const res = callManager.transition(msg.callId, "rejected", "Rejected by user");
@@ -1028,6 +1036,10 @@ const OUTBOUND_RING_TIMEOUT_MS = 45_000;
                 }
               },
               onUtterance: (wavBuf) => enqueueTurnForCall(wavBuf, callId),
+              onBargeIn: () => {
+                activeTurnEpoch += 1;
+                broadcast({ type: "call.interrupted", callId });
+              },
             };
             const hostPeer = cfg.createHostPeer
               ? cfg.createHostPeer(hostPeerOpts)

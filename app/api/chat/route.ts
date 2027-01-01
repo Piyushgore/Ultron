@@ -98,6 +98,14 @@ export async function handleChatPost(
     const body = await request.json();
     const message = String(body?.message || "").trim();
     const clientHistory = Array.isArray(body?.history) ? body.history : [];
+    const rawProviderMode = body?.providerMode;
+    const providerMode =
+      rawProviderMode === "groq_primary" ||
+      rawProviderMode === "gemini_primary" ||
+      rawProviderMode === "groq_only" ||
+      rawProviderMode === "gemini_only"
+        ? rawProviderMode
+        : undefined;
     const hasClientMemories = Array.isArray(body?.memories);
     const clientMemories = hasClientMemories
       ? (body.memories as MemoryItem[])
@@ -391,6 +399,7 @@ export async function handleChatPost(
             studioContext,
             documentContext,
             webContext,
+            ...(providerMode ? { availability: { providerMode } } : {}),
           });
           orchestratorMeta = {
             providerUsed: orch.providerUsed,

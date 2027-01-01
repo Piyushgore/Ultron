@@ -1,10 +1,19 @@
 @import "tailwindcss";
 
 :root {
-  --background: #030306;
+  --background: #03060c;
   --foreground: #f4f4f8;
   --ultron-red: #ff3046;
   --ultron-cyan: #00e5ff;
+  --hud-accent: #00e5ff;
+  --hud-accent-rgb: 0, 229, 255;
+  --hud-secondary: #38bdf8;
+  --hud-secondary-rgb: 56, 189, 248;
+  --hud-bg: #03060c;
+  --hud-panel-bg: rgba(5, 10, 18, 0.86);
+  --hud-border: rgba(0, 229, 255, 0.28);
+  --hud-glow-alpha: 0.3;
+  --hud-grid-alpha: 0.032;
 }
 
 @theme inline {
@@ -12,24 +21,57 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-inter);
   --font-mono: var(--font-jetbrains-mono);
-  --font-display: var(--font-orbitron);
+  --font-display: var(--font-chakra-petch), var(--font-orbitron);
+  --font-hud: var(--font-saira), var(--font-inter);
 }
 
 html,
 body {
-  background-color: #030306;
+  background-color: var(--hud-bg);
   color: #f4f4f8;
   min-height: 100%;
   overflow-x: hidden;
+  transition: background-color 240ms ease;
 }
 
 .ultron-grid-bg {
   background-image:
-    radial-gradient(circle at 50% 28%, rgba(255, 48, 70, 0.14), transparent 52%),
-    radial-gradient(circle at 82% 14%, rgba(0, 229, 255, 0.08), transparent 36%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+    radial-gradient(circle at 50% 24%, rgba(var(--hud-accent-rgb), 0.12), transparent 54%),
+    radial-gradient(circle at 82% 14%, rgba(var(--hud-secondary-rgb), 0.08), transparent 38%),
+    linear-gradient(to right, rgba(var(--hud-accent-rgb), var(--hud-grid-alpha)) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(var(--hud-accent-rgb), var(--hud-grid-alpha)) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+}
+
+.hud-panel {
+  background: var(--hud-panel-bg);
+  border: 1px solid var(--hud-border);
+  box-shadow: 0 0 28px rgba(var(--hud-accent-rgb), calc(var(--hud-glow-alpha) * 0.25));
+  backdrop-filter: blur(12px);
+}
+
+.hud-chamfer {
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ultron-spin,
+  .animate-ultron-spin-fast,
+  .animate-ultron-spin-reverse,
+  .animate-ultron-spin-reverse-fast,
+  .animate-ultron-pulse,
+  .animate-ultron-ripple {
+    animation: none !important;
+  }
 }
 
 @keyframes ultronSpinSlow {
