@@ -287,3 +287,173 @@ export async function callGroqChat(params: {
     })
   );
 }
+
+export interface ProviderToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export async function callGroqToolTurn(params: {
+  messages: Array<Record<string, unknown>>;
+  tools: Array<{
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  }>;
+  preferFast?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  apiKey?: string | null;
+  model?: string;
+  fastModel?: string;
+  fetchImpl?: GroqFetchFn;
+}): Promise<{
+  text: string;
+  toolCalls: ProviderToolCall[];
+  rawAssistantMessage: Record<string, unknown>;
+  model: string;
+}> {
+  const envGroq = getGroqConfig();
+  const envAi = getAiProviderConfig();
+  const apiKey = params.apiKey !== undefined ? params.apiKey : envGroq.apiKey;
+  if (!apiKey) {
+    throw new AiProviderError({
+      provider: "groq",
+      retryable: false,
+      message: "GROQ_API_KEY is not configured on the server.",
+    });
+  }
+
+  const fetchImpl = params.fetchImpl || fetch;
+  const timeoutMs = params.timeoutMs ?? envAi.timeoutMs;
+  const models = getGroqModelOrder(Boolean(params.preferFast), {
+    model: params.model || envGroq.model,
+    fastModel: params.fastModel || envGroq.fastModel,
+  });
+
+  const groqTools = params.tools.map((t) => ({
+    type: "function",
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+
+  let lastError: AiProviderError | null = null;
+  for (const model of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(GROQ_API_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: params.messages,
+          ...(groqTools.length > 0 ? { tools: groqTools, tool_choice: "auto" } : {}),
+          temperature: params.temperature ?? 0.35,
+          max_completion_tokens: params.maxTokens ?? 2048,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const rawErr = await res.text().catch(() => "");
+        const cleanMessage = parseGroqErrorBody(rawErr, res.status);
+        const isQuota = res.status === 429;
+        const isRetryable = res.status === 429 || res.status >= 500;
+        const err = new AiProviderError({
+          provider: "groq",
+          status: res.status,
+          retryable: isRetryable,
+          quotaExhausted: isQuota,
+          message: cleanMessage,
+        });
+        lastError = err;
+        if (!isRetryable) throw err;
+        continue;
+      }
+
+      const json = (await res.json()) as {
+        choices?: Array<{
+          message?: {
+            role?: string;
+            content?: string | null;
+            tool_calls?: Array<{
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>;
+        model?: string;
+      };
+
+      const msg = json?.choices?.[0]?.message || {};
+      const toolCalls: ProviderToolCall[] = [];
+      for (const tc of msg.tool_calls || []) {
+        const name = String(tc?.function?.name || "").trim();
+        if (!name) continue;
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          parsedArgs = tc.function?.arguments
+            ? (JSON.parse(tc.function.arguments) as Record<string, unknown>)
+            : {};
+        } catch {
+          parsedArgs = {};
+        }
+        toolCalls.push({
+          id: tc.id || `call_${toolCalls.length + 1}`,
+          name,
+          args: parsedArgs,
+        });
+      }
+
+      return {
+        text: typeof msg.content === "string" ? msg.content.trim() : "",
+        toolCalls,
+        rawAssistantMessage: {
+          role: "assistant",
+          content: msg.content ?? null,
+          ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}),
+        },
+        model: json.model || model,
+      };
+    } catch (err) {
+      if (err instanceof AiProviderError) {
+        lastError = err;
+        if (!err.retryable) throw err;
+      } else {
+        const isAbort =
+          (err as Error)?.name === "AbortError" ||
+          /abort|timed out|timeout/i.test(err instanceof Error ? err.message : "");
+        lastError = new AiProviderError({
+          provider: "groq",
+          retryable: true,
+          timedOut: isAbort,
+          message: isAbort
+            ? `Groq tool turn timed out after ${timeoutMs}ms`
+            : err instanceof Error
+              ? err.message
+              : "Groq tool turn failed.",
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw (
+    lastError ||
+    new AiProviderError({
+      provider: "groq",
+      retryable: false,
+      message: "Groq tool turn failed across configured models.",
+    })
+  );
+}

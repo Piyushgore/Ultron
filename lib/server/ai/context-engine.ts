@@ -273,3 +273,131 @@ export function planTurnOrchestration(
     isComplexReasoning,
   };
 }
+
+const ANAPHORA_RE =
+  /\b(that project|this project|the project|that email|the email|that message|that task|that file|that video|continue what we discussed|what we talked about|previous|yesterday|earlier|it|them|those)\b/i;
+
+/**
+ * Expands the retrieval query with key entities from recent turns when the user
+ * uses anaphoric references ("that project", "continue what we discussed", etc.).
+ */
+export function resolveContextWithReferences(
+  memories: MemoryItem[],
+  history: AiConversationMessage[],
+  message: string,
+  options?: { maxContextMemories?: number }
+): {
+  expandedQuery: string;
+  usedReferenceResolution: boolean;
+  rules: MemoryItem[];
+  contextMemories: MemoryItem[];
+  totalAvailable: number;
+} {
+  const needsRef = ANAPHORA_RE.test(message);
+  let expandedQuery = message;
+  if (needsRef && history.length > 0) {
+    const recentSnippets = history
+      .slice(-4)
+      .map((h) => h.content.slice(0, 200))
+      .join(" ");
+    expandedQuery = `${message} ${recentSnippets}`;
+  }
+  const selected = selectRelevantMemories(memories, expandedQuery, options);
+  return {
+    expandedQuery,
+    usedReferenceResolution: needsRef && history.length > 0,
+    ...selected,
+  };
+}
+
+/**
+ * Merges incoming memories into existing ones, updating outdated conflicting facts
+ * in the same category when subject token overlap is high instead of duplicating.
+ */
+export function mergeOrUpdateMemories(
+  existing: MemoryItem[],
+  incoming: Array<{ category: MemoryCategory; content: string }>,
+  nowIso = new Date().toISOString()
+): { merged: MemoryItem[]; addedOrUpdated: MemoryItem[] } {
+  const next = [...existing];
+  const addedOrUpdated: MemoryItem[] = [];
+
+  for (const item of incoming) {
+    const cleanContent = item.content.trim();
+    if (!cleanContent) continue;
+    const norm = cleanContent.toLowerCase();
+    if (next.some((m) => m.content.toLowerCase().trim() === norm)) {
+      continue;
+    }
+
+    const incTokens = tokenize(cleanContent);
+    const conflictIdx = next.findIndex((m) => {
+      if (m.category !== item.category || m.pinned) return false;
+      const existingTokens = tokenize(m.content);
+      let shared = 0;
+      for (const t of incTokens) {
+        if (existingTokens.has(t)) shared += 1;
+      }
+      const sim = jaccardSimilarity(existingTokens, incTokens);
+      return sim >= 0.6 || (shared >= 3 && sim >= 0.4);
+    });
+
+    if (conflictIdx >= 0) {
+      const updated: MemoryItem = {
+        ...next[conflictIdx],
+        content: cleanContent,
+        updatedAt: nowIso,
+      };
+      next[conflictIdx] = updated;
+      addedOrUpdated.push(updated);
+    } else {
+      const created: MemoryItem = {
+        id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        category: item.category,
+        content: cleanContent,
+        source: "chat",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      next.push(created);
+      addedOrUpdated.push(created);
+    }
+  }
+
+  return { merged: next, addedOrUpdated };
+}
+
+export interface ContextMetrics {
+  estimatedSystemTokens: number;
+  estimatedHistoryTokens: number;
+  estimatedPromptTokens: number;
+  totalEstimatedTokens: number;
+  selectedMemoriesCount: number;
+  totalMemoriesAvailable: number;
+  recentHistoryTurns: number;
+  hasSessionSummary: boolean;
+}
+
+export function estimateContextMetrics(params: {
+  systemInstruction: string;
+  history: AiConversationMessage[];
+  prompt: string;
+  selectedMemoriesCount: number;
+  totalMemoriesAvailable: number;
+  hasSessionSummary: boolean;
+}): ContextMetrics {
+  const est = (s: string) => Math.ceil((s || "").length / 4);
+  const sysTok = est(params.systemInstruction);
+  const histTok = params.history.reduce((sum, m) => sum + est(m.content), 0);
+  const promptTok = est(params.prompt);
+  return {
+    estimatedSystemTokens: sysTok,
+    estimatedHistoryTokens: histTok,
+    estimatedPromptTokens: promptTok,
+    totalEstimatedTokens: sysTok + histTok + promptTok,
+    selectedMemoriesCount: params.selectedMemoriesCount,
+    totalMemoriesAvailable: params.totalMemoriesAvailable,
+    recentHistoryTurns: params.history.length,
+    hasSessionSummary: params.hasSessionSummary,
+  };
+}

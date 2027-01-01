@@ -331,3 +331,82 @@ export async function callGeminiAudioTranscription(params: {
 
   return (response.text || "").trim();
 }
+
+export async function callGeminiToolTurn(params: {
+  contents: Array<Record<string, unknown>>;
+  systemInstruction?: string;
+  tools: Array<{
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  }>;
+  preferFast?: boolean;
+  timeoutMs?: number;
+  apiKey?: string | null;
+}): Promise<{
+  text: string;
+  toolCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>;
+  modelContent: Record<string, unknown>;
+  model: string;
+}> {
+  const apiKey = params.apiKey !== undefined ? params.apiKey : getGeminiApiKey();
+  if (!apiKey) {
+    throw new AiProviderError({
+      provider: "gemini",
+      retryable: false,
+      message: "GEMINI_API_KEY is not configured on the server.",
+    });
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+  const timeoutMs = params.timeoutMs ?? getAiProviderConfig().timeoutMs;
+
+  const { response, model } = await generateWithGeminiFallback(
+    ai,
+    {
+      contents: params.contents as never,
+      config: {
+        ...(params.systemInstruction
+          ? { systemInstruction: params.systemInstruction }
+          : {}),
+        ...(params.tools.length > 0
+          ? {
+              tools: [
+                {
+                  functionDeclarations: params.tools.map((t) => ({
+                    name: t.name,
+                    description: t.description,
+                    parametersJsonSchema: t.parameters,
+                  })),
+                },
+              ],
+            }
+          : {}),
+      },
+    },
+    timeoutMs,
+    Boolean(params.preferFast)
+  );
+
+  const rawCalls = response.functionCalls || [];
+  const toolCalls = rawCalls.map((fc, idx) => ({
+    id: fc.id || `gem_${idx + 1}`,
+    name: String(fc.name || ""),
+    args:
+      fc.args && typeof fc.args === "object"
+        ? (fc.args as Record<string, unknown>)
+        : {},
+  }));
+
+  const candidateContent = (response.candidates?.[0]?.content || {
+    role: "model",
+    parts: [{ text: response.text || "" }],
+  }) as Record<string, unknown>;
+
+  return {
+    text: (response.text || "").trim(),
+    toolCalls,
+    modelContent: candidateContent,
+    model,
+  };
+}

@@ -9,6 +9,11 @@ import {
 import { readCommsVault } from "@/lib/server/comms-vault";
 import { issueProposalToken } from "@/lib/server/computer/approval";
 import { getComputerSystemStatus } from "@/lib/server/computer/queue";
+import { mergeOrUpdateMemories } from "@/lib/server/ai/context-engine";
+import {
+  runUltronOrchestrator,
+  type OrchestratorResult,
+} from "@/lib/server/ai/orchestrator";
 import { generateUltronChatReply } from "@/lib/server/gemini";
 import {
   fetchRecentGmailMessages,
@@ -80,6 +85,7 @@ export async function handleChatPost(
     capabilitiesOverride?: UltronCapabilitySnapshot;
     getComputerStatus?: typeof getComputerSystemStatus;
     generateReply?: typeof generateUltronChatReply;
+    orchestrate?: typeof runUltronOrchestrator;
     getGoogleAuth?: typeof getValidGoogleAccessToken;
     readVaultComms?: typeof readCommsVault;
     getStudioContext?: () => Promise<string>;
@@ -316,18 +322,56 @@ export async function handleChatPost(
 
     const contextMs = Date.now() - startedAt;
     const aiStart = Date.now();
-    const generateFn = deps?.generateReply || generateUltronChatReply;
-    const result = await generateFn({
-      message,
-      history,
-      memories: activeMemories,
-      calendarEvents,
-      recentComms,
-      studioContext,
-      documentContext,
-      webContext,
-      capabilities,
-    });
+    let orchestratorMeta:
+      | Pick<
+          OrchestratorResult,
+          | "providerUsed"
+          | "modelUsed"
+          | "stepsExecuted"
+          | "toolTraces"
+          | "contextMetrics"
+          | "usedReferenceResolution"
+        >
+      | undefined;
+
+    const result = deps?.generateReply
+      ? await deps.generateReply({
+          message,
+          history,
+          memories: activeMemories,
+          calendarEvents,
+          recentComms,
+          studioContext,
+          documentContext,
+          webContext,
+          capabilities,
+        })
+      : await (async () => {
+          const orch = await (deps?.orchestrate || runUltronOrchestrator)({
+            message,
+            history,
+            memories: activeMemories,
+            capabilities,
+            googleAccessToken: accessToken,
+            hasCalendarWrite,
+            hasGmailAccess,
+            calendarEvents,
+            recentComms,
+            studioContext,
+            documentContext,
+            webContext,
+          });
+          orchestratorMeta = {
+            providerUsed: orch.providerUsed,
+            modelUsed: orch.modelUsed,
+            stepsExecuted: orch.stepsExecuted,
+            toolTraces: orch.toolTraces,
+            contextMetrics: orch.contextMetrics,
+            usedReferenceResolution: orch.usedReferenceResolution,
+          };
+          return orch;
+        })();
+
     const aiMs = Date.now() - aiStart;
     console.info("[chat-timing]", {
       contextMs,
@@ -335,28 +379,23 @@ export async function handleChatPost(
       totalMs: Date.now() - startedAt,
       needStudioContext,
       needLiveComputerCheck,
+      ...(orchestratorMeta
+        ? {
+            provider: orchestratorMeta.providerUsed,
+            model: orchestratorMeta.modelUsed,
+            steps: orchestratorMeta.stepsExecuted,
+            tools: orchestratorMeta.toolTraces.map((t) => `${t.toolName}:${t.status}`),
+            estTokens: orchestratorMeta.contextMetrics.totalEstimatedTokens,
+          }
+        : {}),
     });
 
     const now = new Date().toISOString();
-    const newlySaved: MemoryItem[] = [];
-    for (const mem of result.memoriesToSave) {
-      const normalized = mem.content.toLowerCase().trim();
-      if (normalized && !mergedMap.has(normalized)) {
-        const created: MemoryItem = {
-          id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          category: mem.category,
-          content: mem.content.trim(),
-          source: "chat",
-          createdAt: now,
-          updatedAt: now,
-        };
-        mergedMap.set(normalized, created);
-        newlySaved.push(created);
-      }
-    }
+    const { merged: updatedMemories, addedOrUpdated: newlySaved } =
+      mergeOrUpdateMemories(activeMemories, result.memoriesToSave, now);
 
     if (newlySaved.length > 0) {
-      await writeMemoriesToFile(Array.from(mergedMap.values()));
+      await writeMemoriesToFile(updatedMemories);
     }
 
     let calendarProposal: CalendarProposal | null = null;
@@ -420,6 +459,7 @@ export async function handleChatPost(
       commsProposal,
       callProposal,
       computerProposal,
+      ...(orchestratorMeta ? { orchestration: orchestratorMeta } : {}),
     });
   } catch (error) {
     const msg =
